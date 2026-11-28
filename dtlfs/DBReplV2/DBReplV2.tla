@@ -421,7 +421,7 @@ FollowerSyncCommitPos(l, x) ==
     IN
     /\ isFollowerOf(l, x)
     /\ pos > commit_pos[x]
-    /\ pos <= Len(log[x])
+    /\ pos <= valid_log_pos[x]
 
     /\ commit_pos' = [commit_pos EXCEPT ![x] = pos]
     /\ valid_log_pos' = [valid_log_pos EXCEPT ![x] = new_valid_pos]
