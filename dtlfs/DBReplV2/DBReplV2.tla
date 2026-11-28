@@ -365,13 +365,13 @@ SyncLatestLogPos(l, x) ==
         pos == pos_map[x]
     IN
     /\ isFollowerOf(l, x)
-    /\ pos = Len(log[l])
-    /\ Len(log[x]) > pos
-    /\ pos = valid_log_pos[x]
+    /\ pos = Len(log[l]) \* is last log entry
+    /\ \/ Len(log[x]) > pos
+       \/ pos > valid_log_pos[x]
 
     /\ log' = [log EXCEPT ![x] = SubSeq(@, 1, pos)]
+    /\ valid_log_pos' = [valid_log_pos EXCEPT ![x] = pos]
 
-    /\ UNCHANGED valid_log_pos
     /\ UNCHANGED commit_pos
     /\ UNCHANGED god_log
 
