@@ -244,7 +244,7 @@ SyncConfig(n) ==
             /\ n = conf.leader
 
         epoch_changed ==
-            local_config[n] # nil => local_config[n].epoch < conf.epoch
+            local_epoch[n] < conf.epoch
 
         init_pos_map == initLeaderPosMap(n, conf)
 
@@ -414,6 +414,30 @@ SyncLatestLogPos(l, x) ==
 
 ----------------------------------------------------------------------
 
+SyncFollowerEpoch(l, x) ==
+    /\ isLocalLeader(l)
+    /\ x \in getFollowerSet(l)
+    /\ local_epoch[x] < local_epoch[l]
+
+    /\ local_epoch' = [local_epoch EXCEPT ![x] = local_epoch[l]]
+
+    /\ leader_pos_map' = [leader_pos_map EXCEPT ![x] = nil]
+    /\ leader_syncing' = [leader_syncing EXCEPT ![x] = {}]
+    /\ leader_need_add' = [leader_need_add EXCEPT ![x] = {}]
+    /\ valid_log_pos' = [valid_log_pos EXCEPT ![x] = commit_pos[x]]
+
+    /\ UNCHANGED log
+    /\ UNCHANGED commit_pos
+    /\ UNCHANGED god_log
+    /\ UNCHANGED num_action
+    /\ UNCHANGED retention_pos
+    /\ UNCHANGED local_config
+    /\ UNCHANGED global_config
+
+\* TODO add retention
+
+----------------------------------------------------------------------
+
 UpdateLeaderPosMap(l, x) ==
     LET
         pos == valid_log_pos[x]
@@ -542,8 +566,6 @@ AddToGlobalISR(l, x) ==
     /\ UNCHANGED leader_pos_map
     /\ UNCHANGED leader_syncing
 
-\* TODO sync follower epoch
-
 ----------------------------------------------------------------------
 
 TerminateCond ==
@@ -577,6 +599,7 @@ Next ==
     \/ \E l, x \in Node:
         \/ SyncLogEntry(l, x)
         \/ SyncLatestLogPos(l, x)
+        \/ SyncFollowerEpoch(l, x)
         \/ UpdateLeaderPosMap(l, x)
         \/ FollowerSyncCommitPos(l, x)
         \/ AddToGlobalISR(l, x)
