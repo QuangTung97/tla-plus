@@ -626,11 +626,9 @@ LeaderCommitPosInv ==
     \A n \in Node:
         LET
             self_pos == Len(log[n])
-
             pos_map == leader_pos_map[n]
 
             check_set == getEffectiveISR(n) \ {n}
-
             pos_list == {pos_map[x]: x \in check_set}
 
             expected == Min({self_pos} \union pos_list)
@@ -755,5 +753,13 @@ WhenLeaderSyncingEmptyInv ==
                         /\ Len(log[x]) = valid_log_pos[x]
         IN
         pre_cond => cond
+
+--------------------
+
+commitPosNeverDecStep ==
+    \A n \in Node: commit_pos[n] <= commit_pos'[n]
+
+CommitPosNeverDec ==
+    [][commitPosNeverDecStep]_commit_pos
 
 ====
