@@ -251,7 +251,7 @@ SyncConfig(n) ==
         on_leader_epoch_changed ==
             /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = init_pos_map]
             /\ leader_syncing' = [leader_syncing EXCEPT
-                    ![n] = conf_followers \ {n}
+                    ![n] = conf_followers
                 ]
 
         old_synced_set ==
@@ -586,7 +586,13 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
+FairSpec == Spec /\ WF_vars(Next)
+
 ----------------------------------------------------------------------
+
+AlwaysTerminated == []<>TerminateCond
+
+--------------------
 
 isValidConfig(conf) ==
     /\ conf.leader \in conf.isr
