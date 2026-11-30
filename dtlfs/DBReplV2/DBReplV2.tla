@@ -440,6 +440,35 @@ SyncFollowerEpoch(l, x) ==
 
 ----------------------------------------------------------------------
 
+copyFromLeader(var, l, x) ==
+    var' = [var EXCEPT ![x] = var[l]]
+
+CopyFullDBToFollower(l, x) ==
+    LET
+        pos_map == leader_pos_map[l]
+        pos == pos_map[x] + 1
+    IN
+    /\ isFollowerOf(l, x)
+    /\ pos > Len(log[x]) + 1 \* follower log out of sync
+
+    /\ copyFromLeader(commit_pos, l, x)
+    /\ copyFromLeader(local_config, l, x)
+    /\ copyFromLeader(local_epoch, l, x)
+    /\ copyFromLeader(retention_pos, l, x)
+    /\ copyFromLeader(valid_log_pos, l, x)
+    /\ copyFromLeader(log, l, x)
+
+    /\ UNCHANGED leader_pos_map
+    /\ UNCHANGED leader_need_add
+    /\ UNCHANGED leader_syncing
+
+    /\ UNCHANGED god_log
+
+    /\ UNCHANGED num_action
+    /\ UNCHANGED global_config
+
+----------------------------------------------------------------------
+
 UpdateLeaderPosMap(l, x) ==
     LET
         pos == valid_log_pos[x]
@@ -637,6 +666,7 @@ Next ==
         \/ SyncLogEntry(l, x)
         \/ SyncLatestLogPos(l, x)
         \/ SyncFollowerEpoch(l, x)
+        \/ CopyFullDBToFollower(l, x)
         \/ UpdateLeaderPosMap(l, x)
         \/ FollowerSyncCommitPos(l, x)
         \/ AddToGlobalISR(l, x)
