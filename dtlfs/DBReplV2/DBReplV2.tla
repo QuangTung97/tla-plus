@@ -378,7 +378,7 @@ SyncLogEntry(l, x) ==
     /\ isFollowerOf(l, x)
     /\ pos <= Len(log[l])
     /\ pos > valid_log_pos[x]
-    /\ pos <= Len(log[x]) + 1 \* follower log is not deleted too much
+    /\ followerLogUpToDate(l, x, pos)
 
     /\ valid_log_pos' = [valid_log_pos EXCEPT ![x] = pos]
     /\ IF pos > Len(log[x])
