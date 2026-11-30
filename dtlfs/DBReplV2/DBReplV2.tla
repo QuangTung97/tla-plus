@@ -386,17 +386,14 @@ SyncLatestLogPos(l, x) ==
         pos_map == leader_pos_map[l]
         pos == pos_map[x]
 
-        cond1 ==
-            /\ Len(log[x]) > pos
-            /\ pos = valid_log_pos[x]
-
-        cond2 ==
-            /\ Len(log[x]) = pos
-            /\ pos > valid_log_pos[x]
+        base_cond ==
+            /\ Len(log[x]) >= pos
+            /\ pos >= valid_log_pos[x]
 
         allow_cond ==
-            \/ cond1
-            \/ cond2
+            /\ base_cond
+            /\ \/ Len(log[x]) > pos
+               \/ pos > valid_log_pos[x]
     IN
     /\ isFollowerOf(l, x)
     /\ pos = Len(log[l]) \* is last log entry
@@ -747,7 +744,9 @@ WhenLeaderSyncingEmptyInv ==
 
             cond ==
                 \A x \in Node:
-                    isFollowerOf(l, x) => IsSubSeq(log[x], log[l])
+                    isFollowerOf(l, x) =>
+                        /\ IsSubSeq(log[x], log[l])
+                        /\ Len(log[x]) = valid_log_pos[x]
         IN
         pre_cond => cond
 
