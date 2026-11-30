@@ -185,8 +185,13 @@ getEffectiveISR(n) ==
 
 --------------------
 
+getConfFollowers(l, conf) ==
+    (conf.isr \union conf.adding) \ {l}
+
+--------------------
+
 getFollowerSet(n) ==
-    local_config[n].isr \union local_config[n].adding
+    getConfFollowers(n, local_config[n])
 
 --------------------
 
@@ -194,7 +199,6 @@ isFollowerOf(l, x) ==
     /\ isLocalLeader(l)
     /\ local_epoch[l] = local_epoch[x]
     /\ x \in getFollowerSet(l)
-    /\ x # l
 
 ----------------------------------------------------------------------
 
@@ -233,6 +237,7 @@ updateLeaderPosMap(n, conf) ==
 SyncConfig(n) ==
     LET
         conf == global_config
+        conf_followers == getConfFollowers(n, conf)
 
         is_config_leader ==
             /\ conf.epoch = local_epoch'[n]
@@ -245,12 +250,17 @@ SyncConfig(n) ==
 
         on_leader_epoch_changed ==
             /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = init_pos_map]
-            /\ leader_syncing' = [leader_syncing EXCEPT ![n] = conf.isr \ {n}]
+            /\ leader_syncing' = [leader_syncing EXCEPT
+                    ![n] = conf_followers \ {n}
+                ]
+
+        old_synced_set ==
+            getConfFollowers(n, local_config[n]) \ leader_syncing[n]
 
         on_leader_epoch_same ==
             /\ updateLeaderPosMap(n, conf)
             /\ leader_syncing' = [leader_syncing EXCEPT
-                    ![n] = @ \intersect conf.isr
+                    ![n] = conf_followers \ old_synced_set
                 ]
 
         on_leader ==
@@ -647,7 +657,8 @@ LeaderInv ==
     \A n \in Node:
         isLocalLeader(n) =>
             /\ leader_need_add[n] \subseteq local_config[n].adding
-            /\ leader_syncing[n] \subseteq local_config[n].isr
+            /\ leader_syncing[n] \subseteq getFollowerSet(n)
+            /\ n \notin leader_syncing[n]
             /\ valid_log_pos[n] = Len(log[n])
 
 --------------------
@@ -728,15 +739,15 @@ LogPosAndEpochInv ==
 --------------------
 
 WhenLeaderSyncingEmptyInv ==
-    \A n \in Node:
+    \A l \in Node:
         LET
             pre_cond ==
-                /\ isLocalLeader(n)
-                /\ leader_syncing[n] = {}
+                /\ isLocalLeader(l)
+                /\ leader_syncing[l] = {}
 
             cond ==
-                \A x \in getFollowerSet(n):
-                    IsSubSeq(log[x], log[n])
+                \A x \in Node:
+                    isFollowerOf(l, x) => IsSubSeq(log[x], log[l])
         IN
         pre_cond => cond
 
