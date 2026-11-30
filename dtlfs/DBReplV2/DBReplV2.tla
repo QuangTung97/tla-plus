@@ -38,9 +38,12 @@ Max(S) == CHOOSE x \in S: \A y \in S: x >= y
 
 ASSUME Max({11, 12, 13}) = 13
 
-IsSubSeq(s1, s2) ==
-    /\ Len(s1) <= Len(s2)
-    /\ s1 = SubSeq(s2, 1, Len(s1))
+IsSubSeq(from_pos, s1, s2) ==
+    LET
+        len == Len(s1)
+    IN
+    /\ len <= Len(s2)
+    /\ SubSeq(s1, from_pos, len) = SubSeq(s2, from_pos, len)
 
 ----------------------------------------------------------------------
 
@@ -84,7 +87,7 @@ TypeOK ==
     /\ local_config \in [Node -> Null(Config)]
     /\ local_epoch \in [Node -> Epoch]
 
-    /\ log \in [Node -> Seq(LogEntry)]
+    /\ log \in [Node -> Seq(Null(LogEntry))]
     /\ god_log \in Seq(LogEntry)
 
     /\ commit_pos \in [Node -> LogPos]
@@ -364,6 +367,7 @@ SyncLogEntry(l, x) ==
     /\ isFollowerOf(l, x)
     /\ pos <= Len(log[l])
     /\ pos > valid_log_pos[x]
+    /\ pos <= Len(log[x]) + 1 \* follower log is not deleted too much
 
     /\ valid_log_pos' = [valid_log_pos EXCEPT ![x] = pos]
     /\ IF pos > Len(log[x])
@@ -433,8 +437,6 @@ SyncFollowerEpoch(l, x) ==
     /\ UNCHANGED retention_pos
     /\ UNCHANGED local_config
     /\ UNCHANGED global_config
-
-\* TODO add retention
 
 ----------------------------------------------------------------------
 
@@ -568,6 +570,39 @@ AddToGlobalISR(l, x) ==
 
 ----------------------------------------------------------------------
 
+DeleteOldLog(n) ==
+    LET
+        pos == retention_pos[n] + 1
+
+        allow_cond ==
+            isLocalLeader(n) =>
+                \A x \in DOMAIN leader_pos_map[n]:
+                    leader_pos_map[n][x] >= pos
+
+        when_pos_invalid ==
+            /\ UNCHANGED log
+    IN
+    /\ pos <= commit_pos[n]
+    /\ allow_cond
+
+    /\ retention_pos' = [retention_pos EXCEPT ![n] = @ + 1]
+    /\ log' = [log EXCEPT ![n][pos] = nil]
+
+    /\ UNCHANGED commit_pos
+    /\ UNCHANGED god_log
+
+    /\ UNCHANGED leader_pos_map
+    /\ UNCHANGED leader_need_add
+    /\ UNCHANGED leader_syncing
+    /\ UNCHANGED valid_log_pos
+
+    /\ UNCHANGED num_action
+    /\ UNCHANGED local_epoch
+    /\ UNCHANGED local_config
+    /\ UNCHANGED global_config
+
+----------------------------------------------------------------------
+
 TerminateCond ==
     LET
         leader == global_config.leader
@@ -584,6 +619,7 @@ TerminateCond ==
         /\ local_epoch[n] = global_config.epoch
         /\ Len(log[n]) = commit_pos[n]
         /\ commit_pos[n] = commit_pos[leader]
+        \* TODO add matching commit pos and retention pos
 
 Terminated ==
     /\ TerminateCond
@@ -594,6 +630,7 @@ Terminated ==
 Next ==
     \/ \E n \in Node:
         \/ SyncConfig(n)
+        \/ DeleteOldLog(n)
     \/ \E n \in Node, v \in Value:
         \/ AddLogEntry(n, v)
     \/ \E l, x \in Node:
@@ -695,9 +732,14 @@ LocalEpochInv ==
 
 GodLogMatchISR ==
     \A n \in Node:
+        LET
+            from_pos == retention_pos[n] + 1
+            log1 == SubSeq(god_log, from_pos, Len(god_log))
+            log2 == SubSeq(log[n], from_pos, Len(god_log))
+        IN
         n \in global_config.isr =>
             /\ Len(god_log) <= Len(log[n])
-            /\ god_log = SubSeq(log[n], 1, Len(god_log))
+            /\ log1 = log2
 
 --------------------
 
@@ -711,7 +753,7 @@ GodLogLenMatchCommitPos ==
 LogPosInv ==
     \A n \in Node:
         \A pos \in DOMAIN log[n]:
-            log[n][pos].pos = pos
+            log[n][pos] # nil => log[n][pos].pos = pos
 
 --------------------
 
@@ -719,9 +761,10 @@ FollowerValidLogMatching ==
     \A l \in Node, x \in Node:
         LET
             end_pos == valid_log_pos[x]
+            from_pos == Max({retention_pos[l], retention_pos[x]}) + 1
 
-            leader_log == SubSeq(log[l], 1, end_pos)
-            follower_log == SubSeq(log[x], 1, end_pos)
+            leader_log == SubSeq(log[l], from_pos, end_pos)
+            follower_log == SubSeq(log[x], from_pos, end_pos)
         IN
         isFollowerOf(l, x) =>
             /\ valid_log_pos[x] <= Len(log[l])
@@ -755,10 +798,15 @@ LeaderNeedAddSetMatchLeaderPos ==
 
 --------------------
 
+getNullEpoch(e) ==
+    IF e = nil
+        THEN 0
+        ELSE e.epoch
+
 LogPosAndEpochInv ==
     \A n \in Node:
         \A i, j \in DOMAIN log[n]:
-            i < j => log[n][i].epoch <= log[n][j].epoch
+            i < j => getNullEpoch(log[n][i]) <= getNullEpoch(log[n][j])
 
 --------------------
 
@@ -769,10 +817,12 @@ WhenLeaderSyncingEmptyInv ==
                 /\ isLocalLeader(l)
                 /\ leader_syncing[l] = {}
 
+            from_pos(x) == Max({retention_pos[l], retention_pos[x]}) + 1
+
             cond ==
                 \A x \in Node:
                     isFollowerOf(l, x) =>
-                        /\ IsSubSeq(log[x], log[l])
+                        /\ IsSubSeq(from_pos(x), log[x], log[l])
                         /\ Len(log[x]) = valid_log_pos[x]
         IN
         pre_cond => cond
@@ -784,5 +834,16 @@ commitPosNeverDecStep ==
 
 CommitPosNeverDec ==
     [][commitPosNeverDecStep]_commit_pos
+
+--------------------
+
+LeaderPosMapAndRetentionLogPos ==
+    \A l \in Node:
+        LET
+            cond ==
+                \A x \in getFollowerSet(l):
+                    leader_pos_map[l][x] >= retention_pos[l]
+        IN
+        isLocalLeader(l) => cond
 
 ====
