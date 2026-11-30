@@ -614,8 +614,10 @@ DeleteOldLog(n) ==
     /\ pos <= commit_pos[n]
     /\ allow_cond
 
-    /\ retention_pos' = [retention_pos EXCEPT ![n] = @ + 1]
-    /\ log' = [log EXCEPT ![n][pos] = nil]
+    /\ retention_pos' = [retention_pos EXCEPT ![n] = pos]
+    /\ IF pos > 1
+        THEN log' = [log EXCEPT ![n][pos - 1] = nil]
+        ELSE UNCHANGED log
 
     /\ UNCHANGED commit_pos
     /\ UNCHANGED god_log
@@ -875,5 +877,12 @@ LeaderPosMapAndRetentionLogPos ==
                     leader_pos_map[l][x] >= retention_pos[l]
         IN
         isLocalLeader(l) => cond
+
+--------------------
+
+LogNullAndRetentionPosInv ==
+    \A n \in Node:
+        \A pos \in DOMAIN log[n]:
+            pos >= retention_pos[n] <=> log[n][pos] # nil
 
 ====
