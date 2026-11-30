@@ -336,8 +336,16 @@ SyncLogEntry(l, x) ==
         on_append ==
             /\ log' = [log EXCEPT ![x] = Append(@, entry)]
 
+        epoch_match ==
+            log[x][pos].epoch = entry.epoch
+
+        log_updated == [log EXCEPT ![x][pos] = entry]
+
         on_update ==
-            /\ log' = [log EXCEPT ![x][pos] = entry]
+            IF epoch_match THEN
+                log' = log_updated
+            ELSE
+                log' = [log_updated EXCEPT ![x] = SubSeq(@, 1, pos)]
     IN
     /\ isFollowerOf(l, x)
     /\ pos <= Len(log[l])
@@ -543,7 +551,7 @@ Next ==
         \/ SyncConfig(n)
     \/ \E n \in Node, v \in Value:
         \/ AddLogEntry(n, v)
-    \/ \E l \in Node, x \in Node:
+    \/ \E l, x \in Node:
         \/ SyncLogEntry(l, x)
         \/ SyncLatestLogPos(l, x)
         \/ UpdateLeaderPosMap(l, x)
@@ -693,5 +701,12 @@ LeaderNeedAddSetMatchLeaderPos ==
                     /\ pos_map[x] < commit_pos[n]
         IN
             pre_cond => cond
+
+--------------------
+
+LogPosAndEpochInv ==
+    \A n \in Node:
+        \A i, j \in DOMAIN log[n]:
+            i < j => log[n][i].epoch <= log[n][j].epoch
 
 ====
