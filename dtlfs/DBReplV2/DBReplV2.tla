@@ -38,6 +38,10 @@ Max(S) == CHOOSE x \in S: \A y \in S: x >= y
 
 ASSUME Max({11, 12, 13}) = 13
 
+IsSubSeq(s1, s2) ==
+    /\ Len(s1) <= Len(s2)
+    /\ s1 = SubSeq(s2, 1, Len(s1))
+
 ----------------------------------------------------------------------
 
 Epoch == 10..(11 + max_num_action)
@@ -371,11 +375,23 @@ SyncLatestLogPos(l, x) ==
     LET
         pos_map == leader_pos_map[l]
         pos == pos_map[x]
+
+        cond1 ==
+            /\ Len(log[x]) > pos
+            /\ pos = valid_log_pos[x]
+
+        cond2 ==
+            /\ Len(log[x]) = pos
+            /\ pos > valid_log_pos[x]
+
+        allow_cond ==
+            \/ cond1
+            \/ cond2
     IN
     /\ isFollowerOf(l, x)
     /\ pos = Len(log[l]) \* is last log entry
-    /\ \/ Len(log[x]) > pos
-       \/ pos > valid_log_pos[x]
+    /\ x \in leader_syncing[l]
+    /\ allow_cond
 
     /\ log' = [log EXCEPT ![x] = SubSeq(@, 1, pos)]
     /\ valid_log_pos' = [valid_log_pos EXCEPT ![x] = pos]
@@ -708,5 +724,20 @@ LogPosAndEpochInv ==
     \A n \in Node:
         \A i, j \in DOMAIN log[n]:
             i < j => log[n][i].epoch <= log[n][j].epoch
+
+--------------------
+
+WhenLeaderSyncingEmptyInv ==
+    \A n \in Node:
+        LET
+            pre_cond ==
+                /\ isLocalLeader(n)
+                /\ leader_syncing[n] = {}
+
+            cond ==
+                \A x \in getFollowerSet(n):
+                    IsSubSeq(log[x], log[n])
+        IN
+        pre_cond => cond
 
 ====
