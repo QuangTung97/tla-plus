@@ -343,6 +343,17 @@ configUnchanged ==
     /\ UNCHANGED local_config
     /\ UNCHANGED global_config
 
+getEntryEpoch(n, pos) ==
+    IF pos < 1
+        THEN 0
+        ELSE log[n][pos].epoch
+
+followerLogUpToDate(l, x, pos) ==
+    pos > commit_pos[x] =>
+        /\ pos <= Len(log[x]) + 1 \* follower log is not deleted too much
+        /\ pos > retention_pos[x]
+        /\ getEntryEpoch(l, pos - 1) = getEntryEpoch(x, pos - 1)
+
 SyncLogEntry(l, x) ==
     LET
         pos_map == leader_pos_map[l]
@@ -402,6 +413,7 @@ SyncLatestLogPos(l, x) ==
     /\ isFollowerOf(l, x)
     /\ pos = Len(log[l]) \* is last log entry
     /\ x \in leader_syncing[l]
+    /\ followerLogUpToDate(l, x, pos + 1)
     /\ allow_cond
 
     /\ log' = [log EXCEPT ![x] = SubSeq(@, 1, pos)]
@@ -449,7 +461,7 @@ CopyFullDBToFollower(l, x) ==
         pos == pos_map[x] + 1
     IN
     /\ isFollowerOf(l, x)
-    /\ pos > Len(log[x]) + 1 \* follower log out of sync
+    /\ ~followerLogUpToDate(l, x, pos)
 
     /\ copyFromLeader(commit_pos, l, x)
     /\ copyFromLeader(local_config, l, x)
@@ -601,22 +613,22 @@ AddToGlobalISR(l, x) ==
 
 DeleteOldLog(n) ==
     LET
-        pos == retention_pos[n] + 1
+        new_pos == retention_pos[n] + 1
 
         allow_cond ==
             isLocalLeader(n) =>
                 \A x \in DOMAIN leader_pos_map[n]:
-                    leader_pos_map[n][x] >= pos
+                    leader_pos_map[n][x] >= new_pos
 
         when_pos_invalid ==
             /\ UNCHANGED log
     IN
-    /\ pos <= commit_pos[n]
+    /\ new_pos <= commit_pos[n]
     /\ allow_cond
 
-    /\ retention_pos' = [retention_pos EXCEPT ![n] = pos]
-    /\ IF pos > 1
-        THEN log' = [log EXCEPT ![n][pos - 1] = nil]
+    /\ retention_pos' = [retention_pos EXCEPT ![n] = new_pos]
+    /\ IF new_pos > 1
+        THEN log' = [log EXCEPT ![n][new_pos - 1] = nil]
         ELSE UNCHANGED log
 
     /\ UNCHANGED commit_pos
@@ -765,7 +777,8 @@ LocalEpochInv ==
 GodLogMatchISR ==
     \A n \in Node:
         LET
-            from_pos == retention_pos[n] + 1
+            from_pos == Max({retention_pos[n], 1})
+
             log1 == SubSeq(god_log, from_pos, Len(god_log))
             log2 == SubSeq(log[n], from_pos, Len(god_log))
         IN
@@ -793,7 +806,7 @@ FollowerValidLogMatching ==
     \A l \in Node, x \in Node:
         LET
             end_pos == valid_log_pos[x]
-            from_pos == Max({retention_pos[l], retention_pos[x]}) + 1
+            from_pos == Max({retention_pos[l], retention_pos[x], 1})
 
             leader_log == SubSeq(log[l], from_pos, end_pos)
             follower_log == SubSeq(log[x], from_pos, end_pos)
