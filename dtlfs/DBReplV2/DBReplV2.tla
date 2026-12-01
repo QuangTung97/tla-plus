@@ -49,7 +49,7 @@ IsSubSeq(from_pos, s1, s2) ==
 
 Epoch == 10..(11 + max_num_action)
 
-Revision == 20..29
+Revision == 20..99
 
 LogPos == 0..max_num_action
 
@@ -402,7 +402,6 @@ SyncLatestLogPos(l, x) ==
         pos == pos_map[x]
 
         base_cond ==
-            /\ Len(log[x]) >= pos
             /\ pos >= valid_log_pos[x]
 
         allow_cond ==
