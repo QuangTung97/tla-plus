@@ -351,7 +351,6 @@ getEntryEpoch(n, pos) ==
 followerLogUpToDate(l, x, pos) ==
     pos > commit_pos[x] =>
         /\ pos <= Len(log[x]) + 1 \* follower log is not deleted too much
-        /\ pos > retention_pos[x]
         /\ getEntryEpoch(l, pos - 1) = getEntryEpoch(x, pos - 1)
 
 SyncLogEntry(l, x) ==
