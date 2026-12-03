@@ -7,8 +7,8 @@ VARIABLES
     num_action,
     ref_log, db_log, mem_log,
     ref_retention, db_retention,
-    mem_retention, mem_after_pos,
-    mem_last_pos, insert_list, update_list, new_value_map,
+    mem_after_pos, mem_last_pos,
+    insert_list, update_list, new_value_map,
     need_sync
 
 db_vars == <<
@@ -16,8 +16,8 @@ db_vars == <<
 >>
 
 mem_vars == <<
-    mem_log, mem_retention, mem_after_pos,
-    mem_last_pos, insert_list, update_list, new_value_map
+    mem_log, mem_after_pos, mem_last_pos,
+    insert_list, update_list, new_value_map
 >>
 
 vars == <<
@@ -36,6 +36,10 @@ Null(S) == S \union {nil}
 Max(S) == CHOOSE x \in S: \A y \in S: x >= y
 
 ASSUME Max({11, 12, 13}) = 13
+
+Min(S) == CHOOSE x \in S: \A y \in S: x <= y
+
+ASSUME Min({11, 12, 13}) = 11
 
 Range(f) == {f[x]: x \in DOMAIN f}
 
@@ -57,14 +61,13 @@ LogEntry == [
 TypeOK ==
     /\ num_action \in 0..max_num_action
 
-    /\ ref_log \in Seq(LogEntry)
-    /\ db_log \in Seq(LogEntry)
+    /\ ref_log \in Seq(Null(LogEntry))
+    /\ db_log \in Seq(Null(LogEntry))
     /\ mem_log \in [1..mem_size -> Null(LogEntry)]
 
     /\ ref_retention \in LogPos
     /\ db_retention \in LogPos
 
-    /\ mem_retention \in LogPos
     /\ mem_after_pos \in LogPos
     /\ mem_last_pos \in LogPos
 
@@ -83,7 +86,6 @@ Init ==
 
     /\ ref_retention = 0
     /\ db_retention = 0
-    /\ mem_retention = 0
     /\ mem_after_pos = 0
     /\ mem_last_pos = 0
 
@@ -129,7 +131,6 @@ InsertLogEntry(v) ==
     /\ insert_list' = Append(insert_list, pos)
     /\ new_value_map' = [new_value_map EXCEPT ![pos] = v]
 
-    /\ UNCHANGED mem_retention
     /\ UNCHANGED ref_retention
     /\ UNCHANGED update_list
 
@@ -171,14 +172,58 @@ doUpdateLogEntry(pos, v) ==
     /\ UNCHANGED mem_after_pos
     /\ UNCHANGED mem_last_pos
 
-
 UpdateLogEntry(v) ==
     /\ allowAction
     /\ \E pos \in minLogPos..mem_last_pos:
         doUpdateLogEntry(pos, v)
 
-    /\ UNCHANGED mem_retention
     /\ UNCHANGED ref_retention
+    /\ UNCHANGED db_vars
+
+---------------------------------------------------------------
+
+doDeleteBeforePos(pos) ==
+    LET
+        update_fn(x, old) ==
+            IF x < pos
+                THEN nil
+                ELSE old
+    IN
+    /\ ref_retention' = pos
+    /\ need_sync' = TRUE
+    /\ ref_log' = [x \in DOMAIN ref_log |-> update_fn(x, ref_log[x])]
+    /\ mem_after_pos' = Max({mem_after_pos, ref_retention' - 1})
+
+    /\ UNCHANGED mem_log
+    /\ UNCHANGED new_value_map
+    /\ UNCHANGED mem_last_pos
+    /\ UNCHANGED insert_list
+    /\ UNCHANGED update_list
+
+DeleteBeforePos ==
+    /\ allowAction
+    /\ \E pos \in (ref_retention + 1)..mem_last_pos:
+        doDeleteBeforePos(pos)
+    /\ UNCHANGED db_vars
+
+---------------------------------------------------------------
+
+doDeleteFromPos(pos) ==
+    /\ ref_log' = SubSeq(ref_log, 1, pos - 1)
+    /\ need_sync' = TRUE
+    /\ mem_last_pos' = pos - 1
+    /\ mem_after_pos' = Min({mem_after_pos, mem_last_pos'})
+
+    /\ UNCHANGED ref_retention
+    /\ UNCHANGED mem_log
+    /\ UNCHANGED insert_list
+    /\ UNCHANGED update_list
+    /\ UNCHANGED new_value_map
+
+DeleteFromPos ==
+    /\ allowAction
+    /\ \E pos \in (ref_retention + 1)..mem_last_pos:
+        doDeleteFromPos(pos)
     /\ UNCHANGED db_vars
 
 ---------------------------------------------------------------
@@ -205,6 +250,18 @@ SyncToDB ==
             pos \in DOMAIN db_after_insert |->
                 update_fn(pos, db_after_insert[pos])
         ]
+
+        delete_fn(pos, old) ==
+            IF pos < ref_retention
+                THEN nil
+                ELSE old
+
+        db_deleted == [
+            pos \in DOMAIN db_updated |->
+                delete_fn(pos, db_updated[pos])
+        ]
+
+        db_truncated == SubSeq(db_deleted, 1, mem_last_pos)
     IN
     /\ need_sync
     /\ need_sync' = FALSE
@@ -213,12 +270,11 @@ SyncToDB ==
     /\ update_list' = <<>>
     /\ new_value_map' = [pos \in PositivePos |-> nil]
 
-    /\ db_log' = db_updated
-    /\ UNCHANGED db_retention \* TODO
+    /\ db_log' = db_truncated
+    /\ db_retention' = ref_retention
 
     /\ UNCHANGED mem_log
     /\ UNCHANGED mem_after_pos
-    /\ UNCHANGED mem_retention
     /\ UNCHANGED mem_last_pos
 
     /\ UNCHANGED num_action
@@ -227,6 +283,7 @@ SyncToDB ==
 ---------------------------------------------------------------
 
 TerminateCond ==
+    /\ num_action = max_num_action
     /\ need_sync = FALSE
 
 Terminated ==
@@ -239,6 +296,8 @@ Next ==
     \/ \E v \in Value:
         \/ InsertLogEntry(v)
         \/ UpdateLogEntry(v)
+    \/ DeleteBeforePos
+    \/ DeleteFromPos
     \/ SyncToDB
     \/ Terminated
 
@@ -249,9 +308,8 @@ Spec == Init /\ [][Next]_vars
 MemPosInv ==
     /\ mem_after_pos + mem_size >= mem_last_pos
     /\ mem_after_pos <= mem_last_pos
-    /\ mem_retention <= mem_after_pos
     /\ mem_last_pos = Len(ref_log)
-    /\ ref_retention = mem_retention
+    /\ mem_after_pos + 1 >= ref_retention
 
 -------------------------
 
@@ -274,6 +332,8 @@ MemLogMatchRefLog ==
 
 -------------------------
 
-\* TODO ref log and retention inv
+RefLogAndRetentionInv ==
+    \A pos \in DOMAIN ref_log:
+        pos < ref_retention <=> ref_log[pos] = nil
 
 ====
