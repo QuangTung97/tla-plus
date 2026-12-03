@@ -6,13 +6,13 @@ CONSTANTS Value, max_num_action, nil
 VARIABLES
     num_action,
     ref_log, db_log, mem_log,
-    ref_retention, db_retention,
+    ref_retention, db_retention, mem_last_db_pos,
     mem_after_pos, mem_last_pos,
     insert_list, update_list, new_value_map,
     need_sync
 
 db_vars == <<
-    db_log, db_retention
+    db_log, db_retention, mem_last_db_pos
 >>
 
 mem_vars == <<
@@ -70,6 +70,7 @@ TypeOK ==
 
     /\ mem_after_pos \in LogPos
     /\ mem_last_pos \in LogPos
+    /\ mem_last_db_pos \in LogPos
 
     /\ insert_list \in Seq(LogPos)
     /\ update_list \in Seq(LogPos)
@@ -88,6 +89,7 @@ Init ==
     /\ db_retention = 0
     /\ mem_after_pos = 0
     /\ mem_last_pos = 0
+    /\ mem_last_db_pos = 0
 
     /\ insert_list = <<>>
     /\ update_list = <<>>
@@ -101,12 +103,24 @@ allowAction ==
     /\ num_action < max_num_action
     /\ num_action' = num_action + 1
 
+-------------------------
+
 posToMemIndex(pos) ==
     ((pos - 1) % mem_size) + 1
+
+-------------------------
 
 ASSUME posToMemIndex(1) = 1
 ASSUME posToMemIndex(3) = 3
 ASSUME posToMemIndex(4) = 1
+
+-------------------------
+
+appendToUpdateList(pos) ==
+    IF pos \in Range(update_list) THEN
+        UNCHANGED update_list
+    ELSE
+        update_list' = Append(update_list, pos)
 
 ---------------------------------------------------------------
 
@@ -118,6 +132,14 @@ InsertLogEntry(v) ==
             value |-> v
         ]
         index == posToMemIndex(pos)
+
+        change_list ==
+            IF pos <= mem_last_db_pos THEN
+                /\ appendToUpdateList(pos)
+                /\ UNCHANGED insert_list
+            ELSE
+                /\ insert_list' = Append(insert_list, pos)
+                /\ UNCHANGED update_list
     IN
     /\ allowAction
 
@@ -128,12 +150,10 @@ InsertLogEntry(v) ==
     /\ mem_last_pos' = pos
     /\ mem_after_pos' = Max({mem_after_pos, pos - mem_size})
 
-    /\ insert_list' = Append(insert_list, pos)
+    /\ change_list
     /\ new_value_map' = [new_value_map EXCEPT ![pos] = v]
 
     /\ UNCHANGED ref_retention
-    /\ UNCHANGED update_list
-
     /\ UNCHANGED db_vars
 
 ---------------------------------------------------------------
@@ -145,6 +165,7 @@ doUpdateLogEntry(pos, v) ==
         need_update_db ==
             Len(insert_list) > 0 =>
                 pos < insert_list[1]
+
 
         need_update_mem ==
             pos > mem_after_pos
@@ -160,7 +181,7 @@ doUpdateLogEntry(pos, v) ==
     /\ need_sync' = TRUE
 
     /\ IF need_update_db
-        THEN update_list' = Append(update_list, pos)
+        THEN appendToUpdateList(pos)
         ELSE UNCHANGED update_list
 
     /\ new_value_map' = [new_value_map EXCEPT ![pos] = v]
@@ -231,7 +252,17 @@ DeleteFromPos ==
 
 ---------------------------------------------------------------
 
-\* TODO clear mem log
+RestartMemLog ==
+    /\ allowAction
+
+    /\ mem_after_pos' = mem_last_pos
+
+    /\ UNCHANGED mem_last_pos
+    /\ UNCHANGED mem_log
+    /\ UNCHANGED need_sync
+    /\ UNCHANGED <<insert_list, update_list, new_value_map>>
+    /\ UNCHANGED <<ref_log, ref_retention>>
+    /\ UNCHANGED db_vars
 
 ---------------------------------------------------------------
 
@@ -279,6 +310,7 @@ SyncToDB ==
 
     /\ db_log' = db_truncated
     /\ db_retention' = ref_retention
+    /\ mem_last_db_pos' = Len(db_log')
 
     /\ UNCHANGED mem_log
     /\ UNCHANGED mem_after_pos
@@ -305,6 +337,7 @@ Next ==
         \/ UpdateLogEntry(v)
     \/ DeleteBeforePos
     \/ DeleteFromPos
+    \/ RestartMemLog
     \/ SyncToDB
     \/ Terminated
 
@@ -347,5 +380,15 @@ RefLogAndRetentionInv ==
 
 InsertListInv ==
     Cardinality(Range(insert_list)) = Len(insert_list)
+
+-------------------------
+
+UpdateListInv ==
+    Cardinality(Range(update_list)) = Len(update_list)
+
+-------------------------
+
+MemLastDBPosInv ==
+    mem_last_db_pos = Len(db_log)
 
 ====
