@@ -7,7 +7,8 @@ VARIABLES
     num_action,
     ref_log, db_log, mem_log,
     ref_retention, db_retention,
-    mem_retention, mem_after_pos, mem_last_pos,
+    mem_retention, mem_after_pos,
+    mem_last_pos, insert_list, update_list, new_value_map,
     need_sync
 
 db_vars == <<
@@ -15,8 +16,8 @@ db_vars == <<
 >>
 
 mem_vars == <<
-    mem_log, mem_retention,
-    mem_after_pos, mem_last_pos
+    mem_log, mem_retention, mem_after_pos,
+    mem_last_pos, insert_list, update_list, new_value_map
 >>
 
 vars == <<
@@ -36,11 +37,15 @@ Max(S) == CHOOSE x \in S: \A y \in S: x >= y
 
 ASSUME Max({11, 12, 13}) = 13
 
+Range(f) == {f[x]: x \in DOMAIN f}
+
 ---------------------------------------------------------------
 
 mem_size == 3
 
-LogPos == 0..9
+LogPos == 0..max_num_action
+
+PositivePos == 1..max_num_action
 
 LogEntry == [
     pos: LogPos,
@@ -63,6 +68,10 @@ TypeOK ==
     /\ mem_after_pos \in LogPos
     /\ mem_last_pos \in LogPos
 
+    /\ insert_list \in Seq(LogPos)
+    /\ update_list \in Seq(LogPos)
+    /\ new_value_map \in [PositivePos -> Null(Value)]
+
     /\ need_sync \in BOOLEAN
 
 Init ==
@@ -77,6 +86,10 @@ Init ==
     /\ mem_retention = 0
     /\ mem_after_pos = 0
     /\ mem_last_pos = 0
+
+    /\ insert_list = <<>>
+    /\ update_list = <<>>
+    /\ new_value_map = [p \in PositivePos |-> nil]
 
     /\ need_sync = FALSE
 
@@ -108,19 +121,116 @@ InsertLogEntry(v) ==
 
     /\ ref_log' = Append(ref_log, entry)
     /\ mem_log' = [mem_log EXCEPT ![index] = entry]
+
     /\ need_sync' = TRUE
     /\ mem_last_pos' = pos
     /\ mem_after_pos' = Max({mem_after_pos, pos - mem_size})
 
+    /\ insert_list' = Append(insert_list, pos)
+    /\ new_value_map' = [new_value_map EXCEPT ![pos] = v]
+
     /\ UNCHANGED mem_retention
     /\ UNCHANGED ref_retention
+    /\ UNCHANGED update_list
 
     /\ UNCHANGED db_vars
 
 ---------------------------------------------------------------
 
+minLogPos == Max({ref_retention, 1})
+
+doUpdateLogEntry(pos, v) ==
+    LET
+        need_update_db ==
+            Len(insert_list) > 0 =>
+                pos < insert_list[1]
+
+        need_update_mem ==
+            pos > mem_after_pos
+
+        index == posToMemIndex(pos)
+
+        update_mem_log ==
+            mem_log' = [mem_log EXCEPT ![index].value = v]
+    IN
+    /\ ref_log[pos].value # v
+
+    /\ ref_log' = [ref_log EXCEPT ![pos].value = v]
+    /\ need_sync' = TRUE
+
+    /\ IF need_update_db
+        THEN update_list' = Append(update_list, pos)
+        ELSE UNCHANGED update_list
+
+    /\ new_value_map' = [new_value_map EXCEPT ![pos] = v]
+    /\ IF need_update_mem
+        THEN update_mem_log
+        ELSE UNCHANGED mem_log
+
+    /\ UNCHANGED insert_list
+    /\ UNCHANGED mem_after_pos
+    /\ UNCHANGED mem_last_pos
+
+
+UpdateLogEntry(v) ==
+    /\ allowAction
+    /\ \E pos \in minLogPos..mem_last_pos:
+        doUpdateLogEntry(pos, v)
+
+    /\ UNCHANGED mem_retention
+    /\ UNCHANGED ref_retention
+    /\ UNCHANGED db_vars
+
+---------------------------------------------------------------
+
+SyncToDB ==
+    LET
+        entry_of(pos) == [
+            pos |-> pos,
+            value |-> new_value_map[pos]
+        ]
+
+        insert_entries == [
+            i \in DOMAIN insert_list |-> entry_of(insert_list[i])
+        ]
+
+        db_after_insert == db_log \o insert_entries
+
+        update_fn(pos, old) ==
+            IF pos \in Range(update_list)
+                THEN [old EXCEPT !.value = new_value_map[pos]]
+                ELSE old
+
+        db_updated == [
+            pos \in DOMAIN db_after_insert |->
+                update_fn(pos, db_after_insert[pos])
+        ]
+    IN
+    /\ need_sync
+    /\ need_sync' = FALSE
+
+    /\ insert_list' = <<>>
+    /\ update_list' = <<>>
+    /\ new_value_map' = [pos \in PositivePos |-> nil]
+
+    /\ db_log' = db_updated
+    /\ UNCHANGED db_retention \* TODO
+
+    /\ UNCHANGED mem_log
+    /\ UNCHANGED mem_after_pos
+    /\ UNCHANGED mem_retention
+    /\ UNCHANGED mem_last_pos
+
+    /\ UNCHANGED num_action
+    /\ UNCHANGED <<ref_log, ref_retention>>
+
+---------------------------------------------------------------
+
+TerminateCond ==
+    /\ need_sync = FALSE
+
 Terminated ==
-    /\ FALSE
+    /\ TerminateCond
     /\ UNCHANGED vars
 
 ---------------------------------------------------------------
@@ -128,6 +238,8 @@ Terminated ==
 Next ==
     \/ \E v \in Value:
         \/ InsertLogEntry(v)
+        \/ UpdateLogEntry(v)
+    \/ SyncToDB
     \/ Terminated
 
 Spec == Init /\ [][Next]_vars
@@ -139,5 +251,29 @@ MemPosInv ==
     /\ mem_after_pos <= mem_last_pos
     /\ mem_retention <= mem_after_pos
     /\ mem_last_pos = Len(ref_log)
+    /\ ref_retention = mem_retention
+
+-------------------------
+
+RefMatchDBWhenSynced ==
+    ~need_sync =>
+        /\ ref_log = db_log
+        /\ ref_retention = db_retention
+
+-------------------------
+
+UpdateListNotIntersectInsertList ==
+    Range(insert_list) \intersect Range(update_list) = {}
+
+-------------------------
+
+MemLogMatchRefLog ==
+    \A pos \in minLogPos..Len(ref_log):
+        pos > mem_after_pos =>
+            ref_log[pos] = mem_log[posToMemIndex(pos)]
+
+-------------------------
+
+\* TODO ref log and retention inv
 
 ====
