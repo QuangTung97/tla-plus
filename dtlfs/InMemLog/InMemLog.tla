@@ -209,15 +209,18 @@ DeleteBeforePos ==
 ---------------------------------------------------------------
 
 doDeleteFromPos(pos) ==
+    LET
+        keep_fn(x) == x < pos
+    IN
     /\ ref_log' = SubSeq(ref_log, 1, pos - 1)
     /\ need_sync' = TRUE
     /\ mem_last_pos' = pos - 1
     /\ mem_after_pos' = Min({mem_after_pos, mem_last_pos'})
+    /\ insert_list' = SelectSeq(insert_list, keep_fn)
+    /\ update_list' = SelectSeq(update_list, keep_fn)
 
     /\ UNCHANGED ref_retention
     /\ UNCHANGED mem_log
-    /\ UNCHANGED insert_list
-    /\ UNCHANGED update_list
     /\ UNCHANGED new_value_map
 
 DeleteFromPos ==
@@ -225,6 +228,10 @@ DeleteFromPos ==
     /\ \E pos \in (ref_retention + 1)..mem_last_pos:
         doDeleteFromPos(pos)
     /\ UNCHANGED db_vars
+
+---------------------------------------------------------------
+
+\* TODO clear mem log
 
 ---------------------------------------------------------------
 
@@ -335,5 +342,10 @@ MemLogMatchRefLog ==
 RefLogAndRetentionInv ==
     \A pos \in DOMAIN ref_log:
         pos < ref_retention <=> ref_log[pos] = nil
+
+-------------------------
+
+InsertListInv ==
+    Cardinality(Range(insert_list)) = Len(insert_list)
 
 ====
