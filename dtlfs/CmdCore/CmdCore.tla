@@ -7,20 +7,28 @@ VARIABLES
     is_leader, epoch, db_log, commit_pos,
     num_action, cmd_buffer, cmd_sema_list,
     cmd_current_sema, db_locked,
-    pc, local_log
+    pc, local_epoch, local_sema,
+    local_log, local_commit_pos
+
+leader_vars == <<
+    is_leader, epoch
+>>
 
 local_vars == <<
-    pc, local_log
+    pc, local_epoch, local_sema,
+    local_log, local_commit_pos
 >>
 
 vars == <<
-    is_leader, epoch, db_log, commit_pos,
+    leader_vars, db_log, commit_pos,
     num_action, cmd_buffer, cmd_sema_list,
     cmd_current_sema, db_locked,
     local_vars
 >>
 
 ----------------------------------------------------------------------------
+
+Null(S) == S \union {nil}
 
 MapSeq(s, fn(_)) ==
     [i \in DOMAIN s |-> fn(s[i])]
@@ -31,7 +39,9 @@ LogPos == 0..9
 
 Epoch == 10..19
 
-Sema == 0..9
+SemaNum == 0..9
+
+SemaAddr == 1..2
 
 LogEntry == [
     epoch: Epoch,
@@ -40,7 +50,8 @@ LogEntry == [
 
 PC == {
     "Init", "LockDB", "ClearCmdBuffer",
-    "AddToDBLog", "WaitCommitPos"
+    "AddToDBLog", "WaitCommitPos",
+    "WaitOnSema"
 }
 
 ----------------------------------------------------------------------------
@@ -53,12 +64,15 @@ TypeOK ==
 
     /\ num_action \in 0..max_num_action
     /\ cmd_buffer \in Seq(Value)
-    /\ cmd_sema_list \in [1..2 -> Sema]
-    /\ cmd_current_sema \in (DOMAIN cmd_sema_list)
+    /\ cmd_sema_list \in [SemaAddr -> SemaNum]
+    /\ cmd_current_sema \in SemaAddr
     /\ db_locked \in 0..1
 
     /\ pc \in [Node -> PC]
+    /\ local_epoch \in [Node -> Null(Epoch)]
+    /\ local_sema \in [Node -> Null(SemaAddr)]
     /\ local_log \in [Node -> Seq(LogEntry)]
+    /\ local_commit_pos \in [Node -> Null(LogPos)]
 
 Init ==
     /\ is_leader = FALSE
@@ -68,12 +82,15 @@ Init ==
 
     /\ num_action = 0
     /\ cmd_buffer = <<>>
-    /\ cmd_sema_list = [i \in 1..2 |-> 0]
+    /\ cmd_sema_list = [i \in SemaAddr |-> 0]
     /\ cmd_current_sema = 1
     /\ db_locked = 0
 
     /\ pc = [n \in Node |-> "Init"]
+    /\ local_epoch = [n \in Node |-> nil]
+    /\ local_sema = [n \in Node |-> nil]
     /\ local_log = [n \in Node |-> <<>>]
+    /\ local_commit_pos = [n \in Node |-> nil]
 
 ----------------------------------------------------------------------------
 
@@ -118,12 +135,13 @@ AddCommand(n, v) ==
     /\ goto(n, "LockDB")
     /\ cmd_buffer' = Append(cmd_buffer, v)
     /\ cmd_sema_list' = [cmd_sema_list EXCEPT ![cmd_current_sema] = @ + 1]
-    \* TODO get epoch
+    /\ setLocal(n, local_epoch, epoch)
+    /\ setLocal(n, local_sema, cmd_current_sema)
 
-    /\ UNCHANGED local_log
+    /\ UNCHANGED <<local_log, local_commit_pos>>
     /\ UNCHANGED cmd_current_sema
     /\ UNCHANGED db_locked
-    /\ UNCHANGED <<is_leader, epoch>>
+    /\ UNCHANGED leader_vars
     /\ UNCHANGED <<db_log, commit_pos>>
 
 ----------------------------------------------------------------------------
@@ -134,10 +152,10 @@ LockDB(n) ==
     /\ db_locked' = db_locked + 1
     /\ goto(n, "ClearCmdBuffer")
 
-    /\ UNCHANGED local_log
+    /\ UNCHANGED <<local_epoch, local_sema, local_log, local_commit_pos>>
     /\ UNCHANGED num_action
     /\ UNCHANGED <<cmd_buffer, cmd_sema_list, cmd_current_sema>>
-    /\ UNCHANGED <<is_leader, epoch>>
+    /\ UNCHANGED leader_vars
     /\ UNCHANGED <<db_log, commit_pos>>
 
 ----------------------------------------------------------------------------
@@ -162,26 +180,81 @@ ClearCmdBuffer(n) ==
     /\ cmd_current_sema' = next_index
     /\ local_log' = [local_log EXCEPT ![n] = mem_log]
 
+    /\ UNCHANGED <<local_epoch, local_sema>>
+    /\ UNCHANGED local_commit_pos
     /\ UNCHANGED db_locked
     /\ UNCHANGED num_action
     /\ UNCHANGED cmd_sema_list
-    /\ UNCHANGED <<is_leader, epoch>>
+    /\ UNCHANGED leader_vars
     /\ UNCHANGED <<db_log, commit_pos>>
 
 ----------------------------------------------------------------------------
 
 AddToDBLog(n) ==
+    LET
+        on_normal ==
+            /\ db_log' = db_log \o local_log[n]
+            /\ setLocal(n, local_commit_pos, Len(db_log'))
+            /\ goto(n, "WaitCommitPos")
+
+        on_fail ==
+            /\ goto(n, "WaitOnSema")
+            /\ UNCHANGED db_log
+            /\ UNCHANGED local_commit_pos
+    IN
     /\ pc[n] = "AddToDBLog"
 
-    /\ db_log' = db_log \o local_log[n] \* TODO check epoch
+    /\ IF local_epoch[n] = epoch
+        THEN on_normal
+        ELSE on_fail
     /\ setLocal(n, local_log, <<>>)
-    /\ goto(n, "WaitCommitPos")
 
+    /\ UNCHANGED <<local_epoch, local_sema>>
     /\ UNCHANGED num_action
     /\ UNCHANGED db_locked
     /\ UNCHANGED commit_pos
     /\ UNCHANGED <<cmd_buffer, cmd_sema_list, cmd_current_sema>>
-    /\ UNCHANGED <<is_leader, epoch>>
+    /\ UNCHANGED leader_vars
+
+----------------------------------------------------------------------------
+
+IncCommitPos ==
+    /\ Len(db_log) > commit_pos
+    /\ is_leader
+
+    /\ commit_pos' = Len(db_log)
+
+    /\ UNCHANGED leader_vars
+    /\ UNCHANGED db_locked
+    /\ UNCHANGED db_log
+    /\ UNCHANGED <<cmd_buffer, cmd_sema_list, cmd_current_sema>>
+    /\ UNCHANGED num_action
+    /\ UNCHANGED local_vars
+
+----------------------------------------------------------------------------
+
+WaitOnSema(n) ==
+    LET
+        sem == local_sema[n]
+
+        wait_cond ==
+            local_epoch[n] = epoch =>
+                cmd_sema_list[sem] = 0
+    IN
+    /\ pc[n] = "WaitOnSema"
+    /\ wait_cond
+
+    /\ goto(n, "Init")
+    /\ setLocal(n, local_epoch, nil)
+    /\ setLocal(n, local_sema, nil)
+    /\ setLocal(n, local_commit_pos, nil)
+
+    /\ UNCHANGED local_log
+    /\ UNCHANGED db_locked
+    /\ UNCHANGED <<cmd_buffer, cmd_sema_list, cmd_current_sema>>
+    /\ UNCHANGED <<db_log, commit_pos>>
+    /\ UNCHANGED num_action
+    /\ UNCHANGED leader_vars
 
 ----------------------------------------------------------------------------
 
@@ -207,9 +280,36 @@ Next ==
         \/ LockDB(n)
         \/ ClearCmdBuffer(n)
         \/ AddToDBLog(n)
+        \/ WaitOnSema(n)
+    \/ IncCommitPos
     \/ Terminated
 
 Spec == Init /\ [][Next]_vars
+
+----------------------------------------------------------------------------
+
+onlyLeaderCanChangeDBStep ==
+    LET
+        add_to_log ==
+            /\ is_leader
+            /\ Len(db_log') > Len(db_log)
+            /\ UNCHANGED commit_pos
+
+        inc_pos ==
+            /\ is_leader
+            /\ commit_pos' > commit_pos
+            /\ UNCHANGED db_log
+
+        unchanged_step ==
+            /\ UNCHANGED db_log
+            /\ UNCHANGED commit_pos
+    IN
+    \/ add_to_log
+    \/ inc_pos
+    \/ unchanged_step
+
+OnlyLeaderCanChangeDB ==
+    [][onlyLeaderCanChangeDBStep]_vars
 
 ----------------------------------------------------------------------------
 
