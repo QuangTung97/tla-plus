@@ -4,7 +4,8 @@ EXTENDS TLC, Naturals, Sequences, FiniteSets
 CONSTANTS Node, Value, max_num_action, nil
 
 VARIABLES
-    is_leader, epoch, db_log, commit_pos,
+    is_leader, epoch, db_log,
+    commit_pos, commit_sema,
     num_action, cmd_buffer, cmd_sema_list,
     cmd_current_sema, db_locked,
     pc, local_epoch, local_sema,
@@ -20,7 +21,8 @@ local_vars == <<
 >>
 
 vars == <<
-    leader_vars, db_log, commit_pos,
+    leader_vars, db_log,
+    commit_pos, commit_sema,
     num_action, cmd_buffer, cmd_sema_list,
     cmd_current_sema, db_locked,
     local_vars
@@ -61,6 +63,7 @@ TypeOK ==
     /\ epoch \in Epoch
     /\ db_log \in Seq(LogEntry)
     /\ commit_pos \in LogPos
+    /\ commit_sema \in SemaNum
 
     /\ num_action \in 0..max_num_action
     /\ cmd_buffer \in Seq(Value)
@@ -79,6 +82,7 @@ Init ==
     /\ epoch = 10
     /\ db_log = <<>>
     /\ commit_pos = 0
+    /\ commit_sema = 0
 
     /\ num_action = 0
     /\ cmd_buffer = <<>>
@@ -111,11 +115,13 @@ ChangeLeader ==
         to_leader ==
             /\ is_leader' = TRUE
             /\ UNCHANGED <<cmd_buffer, cmd_sema_list, cmd_current_sema>>
+            /\ UNCHANGED commit_sema
 
         to_follower ==
             /\ is_leader' = FALSE
             /\ cmd_sema_list' = [i \in SemaAddr |-> 0]
             /\ cmd_buffer' = <<>>
+            /\ commit_sema' = 0
             /\ UNCHANGED cmd_current_sema
     IN
     /\ allowAction
@@ -147,14 +153,16 @@ AddCommand(n, v) ==
     /\ IF Len(cmd_buffer) = 0
         THEN on_cmd_leader
         ELSE on_cmd_follower
+
     /\ setLocal(n, local_epoch, epoch)
     /\ setLocal(n, local_sema, cmd_current_sema)
+    /\ setLocal(n, local_commit_pos, Len(db_log) + Len(cmd_buffer'))
 
-    /\ UNCHANGED <<local_log, local_commit_pos>>
+    /\ UNCHANGED local_log
     /\ UNCHANGED cmd_current_sema
     /\ UNCHANGED db_locked
     /\ UNCHANGED leader_vars
-    /\ UNCHANGED <<db_log, commit_pos>>
+    /\ UNCHANGED <<db_log, commit_pos, commit_sema>>
 
 ----------------------------------------------------------------------------
 
@@ -168,7 +176,7 @@ LockDB(n) ==
     /\ UNCHANGED num_action
     /\ UNCHANGED <<cmd_buffer, cmd_sema_list, cmd_current_sema>>
     /\ UNCHANGED leader_vars
-    /\ UNCHANGED <<db_log, commit_pos>>
+    /\ UNCHANGED <<db_log, commit_pos, commit_sema>>
 
 ----------------------------------------------------------------------------
 
@@ -179,6 +187,7 @@ ClearCmdBuffer(n) ==
             /\ db_locked' = db_locked - 1
             /\ UNCHANGED <<cmd_buffer, cmd_current_sema>>
             /\ UNCHANGED local_log
+            /\ UNCHANGED commit_sema
 
         i == cmd_current_sema
         next_index == (i % 2) + 1
@@ -197,6 +206,7 @@ ClearCmdBuffer(n) ==
             /\ cmd_buffer' = <<>>
             /\ cmd_current_sema' = next_index
             /\ local_log' = [local_log EXCEPT ![n] = mem_log]
+            /\ commit_sema' = commit_sema + 1
             /\ goto(n, "AddToDBLog")
             /\ UNCHANGED db_locked
     IN
@@ -219,7 +229,6 @@ AddToDBLog(n) ==
     LET
         on_normal ==
             /\ db_log' = db_log \o local_log[n]
-            /\ setLocal(n, local_commit_pos, Len(db_log'))
             /\ goto(n, "WaitCommitPos")
             /\ UNCHANGED db_locked
 
@@ -227,7 +236,6 @@ AddToDBLog(n) ==
             /\ goto(n, "WaitOnSema")
             /\ db_locked' = db_locked - 1
             /\ UNCHANGED db_log
-            /\ UNCHANGED local_commit_pos
     IN
     /\ pc[n] = "AddToDBLog"
 
@@ -236,6 +244,8 @@ AddToDBLog(n) ==
         ELSE on_fail
     /\ setLocal(n, local_log, <<>>)
 
+    /\ UNCHANGED commit_sema
+    /\ UNCHANGED local_commit_pos
     /\ UNCHANGED <<local_epoch, local_sema>>
     /\ UNCHANGED num_action
     /\ UNCHANGED commit_pos
@@ -249,6 +259,7 @@ IncCommitPos ==
     /\ is_leader
 
     /\ commit_pos' = Len(db_log)
+    /\ commit_sema' = 0
 
     /\ UNCHANGED leader_vars
     /\ UNCHANGED db_locked
@@ -278,7 +289,7 @@ WaitOnSema(n) ==
     /\ UNCHANGED local_log
     /\ UNCHANGED db_locked
     /\ UNCHANGED <<cmd_buffer, cmd_sema_list, cmd_current_sema>>
-    /\ UNCHANGED <<db_log, commit_pos>>
+    /\ UNCHANGED <<db_log, commit_pos, commit_sema>>
     /\ UNCHANGED num_action
     /\ UNCHANGED leader_vars
 
@@ -290,7 +301,8 @@ WaitCommitPos(n) ==
 
         wait_cond ==
             epoch_matched =>
-                commit_pos >= local_commit_pos[n]
+                /\ commit_sema = 0
+                /\ local_commit_pos[n] <= commit_pos
 
         sem == local_sema[n]
 
@@ -310,7 +322,7 @@ WaitCommitPos(n) ==
     /\ db_locked' = db_locked - 1
 
     /\ UNCHANGED <<local_commit_pos, local_epoch, local_sema, local_log>>
-    /\ UNCHANGED <<db_log, commit_pos>>
+    /\ UNCHANGED <<db_log, commit_pos, commit_sema>>
     /\ UNCHANGED <<cmd_buffer, cmd_current_sema>>
     /\ UNCHANGED num_action
     /\ UNCHANGED leader_vars
@@ -320,10 +332,12 @@ WaitCommitPos(n) ==
 TerminateCond ==
     /\ num_action = max_num_action
     /\ db_locked = 0
+    /\ commit_sema = 0
     /\ \A n \in Node:
         /\ pc[n] = "Init"
     /\ \A i \in DOMAIN cmd_sema_list:
         /\ cmd_sema_list[i] = 0
+    /\ cmd_buffer = <<>>
 
 Terminated ==
     /\ TerminateCond
@@ -394,6 +408,17 @@ NotAllowConcurrentAddLog ==
         running == {n \in Node: is_running(n)}
     IN
         Cardinality(running) <= 1
+
+------------------------
+
+CommitPosValidAfterWaitSema ==
+    \A n \in Node:
+        LET
+            pre_cond ==
+                /\ ENABLED WaitOnSema(n)
+                /\ epoch = local_epoch[n]
+        IN
+        pre_cond => local_commit_pos[n] <= commit_pos
 
 ----------------------------------------------------------------------------
 
