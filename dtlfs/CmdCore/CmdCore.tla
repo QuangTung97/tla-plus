@@ -273,13 +273,9 @@ IncCommitPos ==
 WaitOnSema(n) ==
     LET
         sem == local_sema[n]
-
-        wait_cond ==
-            local_epoch[n] = epoch =>
-                cmd_sema_list[sem] = 0
     IN
     /\ pc[n] = "WaitOnSema"
-    /\ wait_cond
+    /\ cmd_sema_list[sem] = 0
 
     /\ goto(n, "Init")
     /\ setLocal(n, local_epoch, nil)
