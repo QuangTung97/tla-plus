@@ -5,11 +5,13 @@ CONSTANTS Node, Key, max_num_action, max_wait_size, nil
 
 VARIABLES
     num_action, state_map, last_value, waiting_nodes,
-    pc, node_sema, running_map, node_kv_map, delay_keys
+    pc, node_sema, running_map, node_kv_map, delay_keys,
+    local_value
 
 vars == <<
     num_action, state_map, last_value, waiting_nodes,
-    pc, node_sema, running_map, node_kv_map, delay_keys
+    pc, node_sema, running_map, node_kv_map, delay_keys,
+    local_value
 >>
 
 ASSUME Cardinality(Node) >= Cardinality(Key)
@@ -29,7 +31,8 @@ PC == {"Terminated", "Ready", "Running", "BeforeFinish"}
 SemaNum == 0..1
 
 KeyValue == [
-    key: Key
+    key: Key,
+    value: Value
 ]
 
 ---------------------------------------------------------------------------------
@@ -45,6 +48,7 @@ TypeOK ==
     /\ node_sema \in [Node -> Null(SemaNum)]
     /\ running_map \in [Key -> Null(Node)]
     /\ node_kv_map \in [Node -> Null(KeyValue)]
+    /\ local_value \in [Node -> Null(Value)]
 
 Init ==
     /\ num_action = 0
@@ -57,6 +61,7 @@ Init ==
     /\ node_sema = [n \in Node |-> nil]
     /\ running_map = [k \in Key |-> nil]
     /\ node_kv_map = [n \in Node |-> nil]
+    /\ local_value = [n \in Node |-> nil]
 
 ---------------------------------------------------------------------------------
 
@@ -98,7 +103,8 @@ PutKey(k) ==
             /\ UNCHANGED delay_keys
 
         kv == [
-            key |-> k
+            key |-> k,
+            value |-> last_value'
         ]
 
         on_start(n) ==
@@ -114,6 +120,7 @@ PutKey(k) ==
     /\ IF running_map[k] = nil
         THEN \E n \in Node: on_start(n)
         ELSE do_nothing
+    /\ UNCHANGED local_value
 
 ---------------------------------------------------------------------------------
 
@@ -130,13 +137,15 @@ DeleteKey(k) ==
     /\ UNCHANGED waiting_nodes
     /\ UNCHANGED last_value
     /\ UNCHANGED pc
+    /\ UNCHANGED local_value
 
 ---------------------------------------------------------------------------------
 
 RerunDelayKey(k) ==
     LET
         kv == [
-            key |-> k
+            key |-> k,
+            value |-> state_map[k]
         ]
     IN
     /\ k \in delay_keys
@@ -148,6 +157,7 @@ RerunDelayKey(k) ==
         /\ node_kv_map' = [node_kv_map EXCEPT ![n] = kv]
         /\ runOrReuseThread(n)
 
+    /\ UNCHANGED local_value
     /\ UNCHANGED state_map
     /\ UNCHANGED num_action
     /\ UNCHANGED last_value
@@ -160,6 +170,7 @@ RunJob(n) ==
 
     /\ node_sema' = [node_sema EXCEPT ![n] = @ - 1]
     /\ pc' = [pc EXCEPT ![n] = "Running"]
+    /\ setLocal(n, local_value, node_kv_map[n].value)
 
     /\ UNCHANGED <<running_map, node_kv_map, delay_keys>>
     /\ UNCHANGED state_map
@@ -173,6 +184,7 @@ BeforeFinish(n) ==
     /\ pc[n] = "Running"
     /\ pc' = [pc EXCEPT ![n] = "BeforeFinish"]
 
+    /\ UNCHANGED local_value
     /\ UNCHANGED node_sema
     /\ UNCHANGED <<running_map, node_kv_map, delay_keys>>
     /\ UNCHANGED waiting_nodes
@@ -206,26 +218,49 @@ FinishJob(n) ==
             /\ running_map' = [running_map EXCEPT ![k] = nil]
             /\ node_kv_map' = [node_kv_map EXCEPT ![n] = nil]
             /\ finish_or_reuse
+            /\ setLocal(n, local_value, nil)
             /\ UNCHANGED num_action
             /\ UNCHANGED delay_keys
 
         on_retry ==
+            /\ allowAction
             /\ pc' = [pc EXCEPT ![n] = "Running"]
+            /\ UNCHANGED local_value
             /\ UNCHANGED <<running_map, node_kv_map, delay_keys>>
             /\ UNCHANGED waiting_nodes
             /\ UNCHANGED node_sema
 
         on_delay ==
+            /\ allowAction
             /\ delay_keys' = delay_keys \union {k}
             /\ finish_or_reuse
             /\ running_map' = [running_map EXCEPT ![k] = nil]
             /\ node_kv_map' = [node_kv_map EXCEPT ![n] = nil]
+            /\ setLocal(n, local_value, nil)
+
+        kv == [
+            key |-> k,
+            value |-> state_map[k]
+        ]
+
+        on_value_changed ==
+            /\ node_kv_map[n].value # state_map[k]
+
+            /\ pc' = [pc EXCEPT ![n] = "Ready"]
+            /\ node_sema' = [node_sema EXCEPT ![n] = @ + 1]
+            /\ node_kv_map' = [node_kv_map EXCEPT ![n] = kv]
+            /\ setLocal(n, local_value, nil)
+
+            /\ UNCHANGED running_map
+            /\ UNCHANGED delay_keys
+            /\ UNCHANGED waiting_nodes
+            /\ UNCHANGED num_action
 
         on_continue ==
-            /\ allowAction
             /\ state_map[k] # nil
             /\ \/ on_retry
                \/ on_delay
+               \/ on_value_changed
     IN
     /\ pc[n] = "BeforeFinish"
     /\ \/ terminate
@@ -240,9 +275,12 @@ TerminateCond ==
     /\ num_action = max_num_action
     /\ \A n \in Node:
         LET
+            k == node_kv_map[n].key
+
             on_running ==
                 /\ node_sema[n] = 0
                 /\ pc[n] \in {"BeforeFinish", "Ready"}
+                /\ pc[n] = "BeforeFinish" => local_value[n] = state_map[k]
 
             on_terminated ==
                 /\ node_sema[n] = nil
@@ -343,7 +381,9 @@ PutKeyEnableCond ==
 
 WaitingNodesInv ==
     \A n \in Node:
-        n \in waiting_nodes => pc[n] = "Ready"
+        n \in waiting_nodes =>
+            /\ pc[n] = "Ready"
+            /\ node_kv_map[n] = nil
 
 -----------------------------
 
@@ -387,5 +427,17 @@ NoNodeKeyDuplication ==
 
 RerunEnableCond ==
     \A k \in delay_keys: ENABLED RerunDelayKey(k)
+
+-----------------------------
+
+NodeKVMapNonNullWhenRunJob ==
+    \A n \in Node:
+        ENABLED RunJob(n) => node_kv_map[n] # nil
+
+-----------------------------
+
+LocalValueMatchNodeKVMap ==
+    \A n \in Node:
+        local_value[n] # nil => local_value[n] = node_kv_map[n].value
 
 ====
