@@ -112,11 +112,11 @@ PutKey(k) ==
             /\ running_map' = [running_map EXCEPT ![k] = n]
             /\ node_kv_map' = [node_kv_map EXCEPT ![n] = kv]
             /\ runOrReuseThread(n)
-            /\ delay_keys' = delay_keys \ {k}
     IN
     /\ allowAction
     /\ last_value' = last_value + 1
     /\ state_map' = [state_map EXCEPT ![k] = last_value']
+    /\ delay_keys' = delay_keys \ {k}
     /\ IF running_map[k] = nil
         THEN \E n \in Node: on_start(n)
         ELSE do_nothing
@@ -209,16 +209,16 @@ FinishJob(n) ==
             /\ UNCHANGED waiting_nodes
 
         finish_or_reuse ==
-            IF Cardinality(waiting_nodes) < max_wait_size
+            /\ IF Cardinality(waiting_nodes) < max_wait_size
                 THEN on_reuse
                 ELSE on_finish
+            /\ running_map' = [running_map EXCEPT ![k] = nil]
+            /\ node_kv_map' = [node_kv_map EXCEPT ![n] = nil]
+            /\ setLocal(n, local_value, nil)
 
         terminate ==
             /\ state_map[k] = nil
-            /\ running_map' = [running_map EXCEPT ![k] = nil]
-            /\ node_kv_map' = [node_kv_map EXCEPT ![n] = nil]
             /\ finish_or_reuse
-            /\ setLocal(n, local_value, nil)
             /\ UNCHANGED num_action
             /\ UNCHANGED delay_keys
 
@@ -234,9 +234,6 @@ FinishJob(n) ==
             /\ allowAction
             /\ delay_keys' = delay_keys \union {k}
             /\ finish_or_reuse
-            /\ running_map' = [running_map EXCEPT ![k] = nil]
-            /\ node_kv_map' = [node_kv_map EXCEPT ![n] = nil]
-            /\ setLocal(n, local_value, nil)
 
         kv == [
             key |-> k,
