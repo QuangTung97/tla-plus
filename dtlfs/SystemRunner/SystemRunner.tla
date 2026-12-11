@@ -454,6 +454,18 @@ NodeReadyInv ==
 
 -----------------------------
 
+NodeReadyWhenShutdownInv ==
+    \A n \in Node:
+        LET
+            pre_cond ==
+                /\ pc[n] = "Ready"
+                /\ node_kv_map[n] = nil
+                /\ node_sema[n] = 1
+        IN
+        pre_cond => is_shutdown
+
+-----------------------------
+
 NoNodeKeyDuplication ==
     \A n1, n2 \in Node:
         LET
