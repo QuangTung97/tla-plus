@@ -88,9 +88,17 @@ reuseExistedThread(n) ==
     /\ waiting_nodes' = waiting_nodes \ {n}
     /\ UNCHANGED pc
 
-runOrReuseThread(n) ==
-    \/ runNewThread(n)
-    \/ reuseExistedThread(n)
+runOrReuseThread(n, k, val) ==
+    LET
+        kv == [
+            key |-> k,
+            value |-> val
+        ]
+    IN
+    /\ \/ runNewThread(n)
+       \/ reuseExistedThread(n)
+    /\ running_map' = [running_map EXCEPT ![k] = n]
+    /\ node_kv_map' = [node_kv_map EXCEPT ![n] = kv]
 
 ---------------------------------------------------------------------------------
 
@@ -104,16 +112,9 @@ PutKey(k) ==
             /\ UNCHANGED waiting_nodes
             /\ UNCHANGED delay_keys
 
-        kv == [
-            key |-> k,
-            value |-> last_value'
-        ]
-
         on_start(n) ==
             /\ node_kv_map[n] = nil
-            /\ running_map' = [running_map EXCEPT ![k] = n]
-            /\ node_kv_map' = [node_kv_map EXCEPT ![n] = kv]
-            /\ runOrReuseThread(n)
+            /\ runOrReuseThread(n, k, last_value')
     IN
     /\ allowAction
     /\ last_value' = last_value + 1
@@ -146,20 +147,12 @@ DeleteKey(k) ==
 ---------------------------------------------------------------------------------
 
 RerunDelayKey(k) ==
-    LET
-        kv == [
-            key |-> k,
-            value |-> state_map[k]
-        ]
-    IN
     /\ k \in delay_keys
 
     /\ delay_keys' = delay_keys \ {k}
     /\ \E n \in Node:
         /\ node_kv_map[n] = nil
-        /\ running_map' = [running_map EXCEPT ![k] = n]
-        /\ node_kv_map' = [node_kv_map EXCEPT ![n] = kv]
-        /\ runOrReuseThread(n)
+        /\ runOrReuseThread(n, k, state_map[k])
 
     /\ UNCHANGED local_value
     /\ UNCHANGED state_map
