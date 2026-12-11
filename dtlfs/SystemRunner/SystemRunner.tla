@@ -175,30 +175,21 @@ RunJob(n) ==
             /\ pc' = [pc EXCEPT ![n] = "Running"]
             /\ node_sema' = [node_sema EXCEPT ![n] = @ - 1]
             /\ setLocal(n, local_value, node_kv_map[n].value)
-            /\ UNCHANGED node_kv_map
-            /\ UNCHANGED running_map
-
-        k == node_kv_map[n].key
-        remove_running ==
-            IF node_kv_map[n] # nil THEN
-                running_map' = [running_map EXCEPT ![k] = nil]
-            ELSE
-                UNCHANGED running_map
 
         on_shutdown ==
             /\ pc' = [pc EXCEPT ![n] = "Terminated"]
             /\ node_sema' = [node_sema EXCEPT ![n] = nil]
-            /\ node_kv_map' = [node_kv_map EXCEPT ![n] = nil]
-            /\ remove_running
             /\ UNCHANGED local_value
     IN
     /\ pc[n] = "Ready"
     /\ node_sema[n] = 1
 
-    /\ IF is_shutdown
+    /\ IF node_kv_map[n] = nil
         THEN on_shutdown
         ELSE on_normal
 
+    /\ UNCHANGED node_kv_map
+    /\ UNCHANGED running_map
     /\ UNCHANGED delay_keys
     /\ UNCHANGED state_map
     /\ UNCHANGED waiting_nodes
@@ -312,11 +303,11 @@ Shutdown ==
     /\ is_shutdown' = TRUE
 
     /\ delay_keys' = {}
-    /\ node_sema' = [n \in Node |-> update_sema(n, node_sema[n])]
-
     /\ num_action' = max_num_action
-    /\ waiting_nodes' = {}
     /\ state_map' = [k \in Key |-> nil]
+
+    /\ waiting_nodes' = {}
+    /\ node_sema' = [n \in Node |-> update_sema(n, node_sema[n])]
 
     /\ UNCHANGED running_map
     /\ UNCHANGED node_kv_map
