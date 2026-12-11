@@ -384,6 +384,7 @@ WaitingNodesInv ==
         n \in waiting_nodes =>
             /\ pc[n] = "Ready"
             /\ node_kv_map[n] = nil
+            /\ node_sema[n] = 0
 
 -----------------------------
 
@@ -439,5 +440,11 @@ NodeKVMapNonNullWhenRunJob ==
 LocalValueMatchNodeKVMap ==
     \A n \in Node:
         local_value[n] # nil => local_value[n] = node_kv_map[n].value
+
+-----------------------------
+
+NodeKVMapAndSemaInv ==
+    \A n \in Node:
+        node_kv_map[n] # nil => node_sema[n] # nil
 
 ====
