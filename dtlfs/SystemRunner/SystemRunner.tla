@@ -6,12 +6,12 @@ CONSTANTS Node, Key, max_num_action, max_wait_size, nil
 VARIABLES
     num_action, state_map, last_value, waiting_nodes,
     pc, node_sema, running_map, node_kv_map, delay_keys,
-    local_value
+    local_value, is_shutdown
 
 vars == <<
     num_action, state_map, last_value, waiting_nodes,
     pc, node_sema, running_map, node_kv_map, delay_keys,
-    local_value
+    local_value, is_shutdown
 >>
 
 ASSUME Cardinality(Node) >= Cardinality(Key)
@@ -43,6 +43,7 @@ TypeOK ==
     /\ last_value \in (Value \union {20})
     /\ waiting_nodes \subseteq Node
     /\ delay_keys \subseteq Key
+    /\ is_shutdown \in BOOLEAN
 
     /\ pc \in [Node -> PC]
     /\ node_sema \in [Node -> Null(SemaNum)]
@@ -56,6 +57,7 @@ Init ==
     /\ last_value = 20
     /\ waiting_nodes = {}
     /\ delay_keys = {}
+    /\ is_shutdown = FALSE
 
     /\ pc = [n \in Node |-> "Terminated"]
     /\ node_sema = [n \in Node |-> nil]
@@ -121,6 +123,7 @@ PutKey(k) ==
         THEN \E n \in Node: on_start(n)
         ELSE do_nothing
     /\ UNCHANGED local_value
+    /\ UNCHANGED is_shutdown
 
 ---------------------------------------------------------------------------------
 
@@ -138,6 +141,7 @@ DeleteKey(k) ==
     /\ UNCHANGED last_value
     /\ UNCHANGED pc
     /\ UNCHANGED local_value
+    /\ UNCHANGED is_shutdown
 
 ---------------------------------------------------------------------------------
 
@@ -161,22 +165,46 @@ RerunDelayKey(k) ==
     /\ UNCHANGED state_map
     /\ UNCHANGED num_action
     /\ UNCHANGED last_value
+    /\ UNCHANGED is_shutdown
 
 ---------------------------------------------------------------------------------
 
 RunJob(n) ==
+    LET
+        on_normal ==
+            /\ pc' = [pc EXCEPT ![n] = "Running"]
+            /\ node_sema' = [node_sema EXCEPT ![n] = @ - 1]
+            /\ setLocal(n, local_value, node_kv_map[n].value)
+            /\ UNCHANGED node_kv_map
+            /\ UNCHANGED running_map
+
+        k == node_kv_map[n].key
+        remove_running ==
+            IF node_kv_map[n] # nil THEN
+                running_map' = [running_map EXCEPT ![k] = nil]
+            ELSE
+                UNCHANGED running_map
+
+        on_shutdown ==
+            /\ pc' = [pc EXCEPT ![n] = "Terminated"]
+            /\ node_sema' = [node_sema EXCEPT ![n] = nil]
+            /\ node_kv_map' = [node_kv_map EXCEPT ![n] = nil]
+            /\ remove_running
+            /\ UNCHANGED local_value
+    IN
     /\ pc[n] = "Ready"
     /\ node_sema[n] = 1
 
-    /\ node_sema' = [node_sema EXCEPT ![n] = @ - 1]
-    /\ pc' = [pc EXCEPT ![n] = "Running"]
-    /\ setLocal(n, local_value, node_kv_map[n].value)
+    /\ IF is_shutdown
+        THEN on_shutdown
+        ELSE on_normal
 
-    /\ UNCHANGED <<running_map, node_kv_map, delay_keys>>
+    /\ UNCHANGED delay_keys
     /\ UNCHANGED state_map
     /\ UNCHANGED waiting_nodes
     /\ UNCHANGED last_value
     /\ UNCHANGED num_action
+    /\ UNCHANGED is_shutdown
 
 ---------------------------------------------------------------------------------
 
@@ -191,6 +219,7 @@ BeforeFinish(n) ==
     /\ UNCHANGED state_map
     /\ UNCHANGED last_value
     /\ UNCHANGED num_action
+    /\ UNCHANGED is_shutdown
 
 ---------------------------------------------------------------------------------
 
@@ -209,9 +238,12 @@ FinishJob(n) ==
             /\ UNCHANGED waiting_nodes
 
         finish_or_reuse ==
-            /\ IF Cardinality(waiting_nodes) < max_wait_size
-                THEN on_reuse
-                ELSE on_finish
+            /\ IF is_shutdown THEN
+                    on_finish
+                ELSE IF Cardinality(waiting_nodes) < max_wait_size THEN
+                    on_reuse
+                ELSE
+                    on_finish
             /\ running_map' = [running_map EXCEPT ![k] = nil]
             /\ node_kv_map' = [node_kv_map EXCEPT ![n] = nil]
             /\ setLocal(n, local_value, nil)
@@ -265,27 +297,41 @@ FinishJob(n) ==
 
     /\ UNCHANGED state_map
     /\ UNCHANGED last_value
+    /\ UNCHANGED is_shutdown
+
+---------------------------------------------------------------------------------
+
+Shutdown ==
+    LET
+        update_sema(n, old) ==
+            IF n \in waiting_nodes
+                THEN 1
+                ELSE old
+    IN
+    /\ ~is_shutdown
+    /\ is_shutdown' = TRUE
+
+    /\ delay_keys' = {}
+    /\ node_sema' = [n \in Node |-> update_sema(n, node_sema[n])]
+
+    /\ num_action' = max_num_action
+    /\ waiting_nodes' = {}
+    /\ state_map' = [k \in Key |-> nil]
+
+    /\ UNCHANGED running_map
+    /\ UNCHANGED node_kv_map
+    /\ UNCHANGED local_value
+    /\ UNCHANGED pc
+    /\ UNCHANGED last_value
 
 ---------------------------------------------------------------------------------
 
 TerminateCond ==
     /\ num_action = max_num_action
+    /\ is_shutdown
     /\ \A n \in Node:
-        LET
-            k == node_kv_map[n].key
-
-            on_running ==
-                /\ node_sema[n] = 0
-                /\ pc[n] \in {"BeforeFinish", "Ready"}
-                /\ pc[n] = "BeforeFinish" => local_value[n] = state_map[k]
-
-            on_terminated ==
-                /\ node_sema[n] = nil
-                /\ pc[n] = "Terminated"
-        IN
-        /\ node_sema[n] \in {nil, 0}
-        /\ \/ on_running
-           \/ on_terminated
+        /\ node_sema[n] = nil
+        /\ pc[n] = "Terminated"
     /\ \A k \in Key:
         /\ state_map[k] = nil <=> running_map[k] = nil
     /\ delay_keys = {}
@@ -305,6 +351,7 @@ Next ==
         \/ RunJob(n)
         \/ BeforeFinish(n)
         \/ FinishJob(n)
+    \/ Shutdown
     \/ Terminated
 
 Spec == Init /\ [][Next]_vars
@@ -345,6 +392,10 @@ pcAllowRunStep ==
         finish(n) ==
             /\ pc[n] = "BeforeFinish"
             /\ pc'[n] = "Terminated"
+
+        shutdown(n) ==
+            /\ pc[n] = "Ready"
+            /\ pc'[n] = "Terminated"
     IN
     \A n \in Node:
         \/ new_thread(n)
@@ -353,6 +404,7 @@ pcAllowRunStep ==
         \/ retry(n)
         \/ to_queue(n)
         \/ finish(n)
+        \/ shutdown(n)
         \/ pc_unchanged(n)
 
 PCAllowRunProperty ==
@@ -405,7 +457,7 @@ DelayKeysInv ==
 
 NodeReadyInv ==
     \A n \in Node:
-        pc[n] = "Ready" =>
+        pc[n] = "Ready" /\ ~is_shutdown =>
             /\ node_sema[n] # nil
             /\ node_sema[n] > 0 => node_kv_map[n] # nil
 
@@ -430,7 +482,7 @@ RerunEnableCond ==
 
 NodeKVMapNonNullWhenRunJob ==
     \A n \in Node:
-        ENABLED RunJob(n) => node_kv_map[n] # nil
+        ENABLED RunJob(n) /\ ~is_shutdown => node_kv_map[n] # nil
 
 -----------------------------
 
