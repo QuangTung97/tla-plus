@@ -1,13 +1,13 @@
 ---- MODULE DBRef ----
 EXTENDS TLC, Naturals, Sequences, FiniteSets
 
-CONSTANTS Node, Conn, max_num_active, max_num_action, nil
+CONSTANTS Node, Conn, max_num_conn, max_num_action, nil
 
 VARIABLES
-    active_conn, pc, local_conn, num_action
+    active_conn, pc, local_conn, num_action, num_conn
 
 vars == <<
-    active_conn, pc, local_conn, num_action
+    active_conn, pc, local_conn, num_action, num_conn
 >>
 
 -----------------------------------------------------------------------
@@ -35,12 +35,14 @@ TypeOK ==
     /\ pc \in [Node -> PC]
     /\ local_conn \in [Node -> Null(Conn)]
     /\ num_action \in 0..max_num_action
+    /\ num_conn \in 0..Cardinality(Conn)
 
 Init ==
     /\ active_conn = [c \in Conn |-> nil]
     /\ pc = [n \in Node |-> "Init"]
     /\ local_conn = [n \in Node |-> nil]
     /\ num_action = 0
+    /\ num_conn = 0
 
 -----------------------------------------------------------------------
 
@@ -64,10 +66,12 @@ InitConn(n, c) ==
     /\ pc[n] = "Init"
     /\ active_conn[c] = nil
     /\ allowAction
+    /\ num_conn < max_num_conn
 
     /\ goto(n, "SetupDB")
     /\ active_conn' = [active_conn EXCEPT ![c] = state]
     /\ local_conn' = [local_conn EXCEPT ![n] = c]
+    /\ num_conn' = num_conn + 1
 
 -----------------------------------------------------------------------
 
@@ -92,6 +96,7 @@ GetConn(n, c) ==
         ELSE on_setup
 
     /\ local_conn' = [local_conn EXCEPT ![n] = c]
+    /\ UNCHANGED num_conn
 
 -----------------------------------------------------------------------
 
@@ -116,6 +121,7 @@ SetupDB(n) ==
 
     /\ UNCHANGED local_conn
     /\ UNCHANGED num_action
+    /\ UNCHANGED num_conn
 
 -----------------------------------------------------------------------
 
@@ -131,6 +137,7 @@ FinishSetup(n) ==
     /\ goto(n, "UseConn")
     /\ UNCHANGED local_conn
     /\ UNCHANGED num_action
+    /\ UNCHANGED num_conn
 
 -----------------------------------------------------------------------
 
@@ -143,6 +150,7 @@ UseConn(n) ==
     /\ UNCHANGED active_conn
     /\ UNCHANGED local_conn
     /\ UNCHANGED num_action
+    /\ UNCHANGED num_conn
 
 -----------------------------------------------------------------------
 
@@ -165,6 +173,7 @@ DecRef(n) ==
         THEN on_normal_dec
         ELSE on_shutdown
     /\ UNCHANGED num_action
+    /\ UNCHANGED num_conn
 
 -----------------------------------------------------------------------
 
@@ -191,6 +200,7 @@ ShutdownDB(n) ==
         THEN on_normal
         ELSE on_reject
     /\ UNCHANGED num_action
+    /\ UNCHANGED num_conn
 
 -----------------------------------------------------------------------
 
@@ -200,12 +210,14 @@ DoDelete(n) ==
 
         on_delete ==
             /\ active_conn' = [active_conn EXCEPT ![c] = nil]
+            /\ num_conn' = num_conn - 1
 
         on_still_valid ==
             /\ active_conn' = [active_conn EXCEPT
                     ![c].refcount = @ - 1,
                     ![c].locked = @ - 1
                 ]
+            /\ UNCHANGED num_conn
     IN
     /\ pc[n] = "DoDelete"
     /\ IF active_conn[c].refcount = 1
@@ -279,5 +291,14 @@ ActiveConnRefcountInv ==
 DeleteOnlyWhenPending ==
     \A n \in Node:
         pc[n] = "DoDelete" => active_conn[local_conn[n]].status = "Pending"
+
+----------------------
+
+NumConnAndLimit ==
+    LET
+        conn_set == {c \in Conn: active_conn[c] # nil}
+    IN
+    /\ num_conn = Cardinality(conn_set)
+    /\ num_conn <= max_num_conn
 
 ====
