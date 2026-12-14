@@ -1,13 +1,13 @@
 ---- MODULE DBRef ----
 EXTENDS TLC, Naturals, Sequences, FiniteSets
 
-CONSTANTS Node, Conn, max_num_active, nil
+CONSTANTS Node, Conn, max_num_active, max_num_action, nil
 
 VARIABLES
-    active_conn, pc, local_conn
+    active_conn, pc, local_conn, num_action
 
 vars == <<
-    active_conn, pc, local_conn
+    active_conn, pc, local_conn, num_action
 >>
 
 -----------------------------------------------------------------------
@@ -18,7 +18,7 @@ Null(S) == S \union {nil}
 
 State == [
     refcount: Nat,
-    status: {"Init", "Ready", "Closing"},
+    status: {"Pending", "Ready"},
     locked: 0..1
 ]
 
@@ -34,16 +34,22 @@ TypeOK ==
     /\ active_conn \in [Conn -> Null(State)]
     /\ pc \in [Node -> PC]
     /\ local_conn \in [Node -> Null(Conn)]
+    /\ num_action \in 0..max_num_action
 
 Init ==
     /\ active_conn = [c \in Conn |-> nil]
     /\ pc = [n \in Node |-> "Init"]
     /\ local_conn = [n \in Node |-> nil]
+    /\ num_action = 0
 
 -----------------------------------------------------------------------
 
 goto(n, l) ==
     pc' = [pc EXCEPT ![n] = l]
+
+allowAction ==
+    /\ num_action < max_num_action
+    /\ num_action' = num_action + 1
 
 -----------------------------------------------------------------------
 
@@ -51,12 +57,13 @@ InitConn(n, c) ==
     LET
         state == [
             refcount |-> 1,
-            status |-> "Init",
+            status |-> "Pending",
             locked |-> 0
         ]
     IN
     /\ pc[n] = "Init"
     /\ active_conn[c] = nil
+    /\ allowAction
 
     /\ goto(n, "SetupDB")
     /\ active_conn' = [active_conn EXCEPT ![c] = state]
@@ -73,12 +80,12 @@ GetConn(n, c) ==
         on_setup ==
             /\ goto(n, "SetupDB")
             /\ active_conn' = [active_conn EXCEPT
-                    ![c].refcount = @ + 1,
-                    ![c].status = "Init"
+                    ![c].refcount = @ + 1
                 ]
     IN
     /\ pc[n] = "Init"
     /\ active_conn[c] # nil
+    /\ allowAction
 
     /\ IF active_conn[c].status = "Ready"
         THEN on_normal
@@ -96,18 +103,19 @@ SetupDB(n) ==
             /\ active_conn' = [active_conn EXCEPT ![c].locked = @ + 1]
             /\ goto(n, "FinishSetup")
 
-        on_waiting ==
+        on_ready ==
             /\ goto(n, "UseConn")
             /\ UNCHANGED active_conn
     IN
     /\ pc[n] = "SetupDB"
     /\ active_conn[c].locked = 0
 
-    /\ IF active_conn[c].status = "Init"
-        THEN on_do_setup
-        ELSE on_waiting
+    /\ IF active_conn[c].status = "Ready"
+        THEN on_ready
+        ELSE on_do_setup
 
     /\ UNCHANGED local_conn
+    /\ UNCHANGED num_action
 
 -----------------------------------------------------------------------
 
@@ -122,6 +130,7 @@ FinishSetup(n) ==
         ]
     /\ goto(n, "UseConn")
     /\ UNCHANGED local_conn
+    /\ UNCHANGED num_action
 
 -----------------------------------------------------------------------
 
@@ -133,6 +142,7 @@ UseConn(n) ==
     /\ goto(n, "DecRef")
     /\ UNCHANGED active_conn
     /\ UNCHANGED local_conn
+    /\ UNCHANGED num_action
 
 -----------------------------------------------------------------------
 
@@ -147,13 +157,14 @@ DecRef(n) ==
 
         on_shutdown ==
             /\ goto(n, "ShutdownDB")
-            /\ active_conn' = [active_conn EXCEPT ![c].status = "Closing"]
+            /\ UNCHANGED active_conn
             /\ UNCHANGED local_conn
     IN
     /\ pc[n] = "DecRef"
     /\ IF active_conn[c].refcount > 1
         THEN on_normal_dec
         ELSE on_shutdown
+    /\ UNCHANGED num_action
 
 -----------------------------------------------------------------------
 
@@ -162,7 +173,10 @@ ShutdownDB(n) ==
         c == local_conn[n]
 
         on_normal ==
-            /\ active_conn' = [active_conn EXCEPT ![c].locked = @ + 1]
+            /\ active_conn' = [active_conn EXCEPT
+                    ![c].locked = @ + 1,
+                    ![c].status = "Pending"
+                ]
             /\ goto(n, "DoDelete")
             /\ UNCHANGED local_conn
 
@@ -176,6 +190,7 @@ ShutdownDB(n) ==
     /\ IF active_conn[c].refcount = 1
         THEN on_normal
         ELSE on_reject
+    /\ UNCHANGED num_action
 
 -----------------------------------------------------------------------
 
@@ -186,9 +201,8 @@ DoDelete(n) ==
         on_delete ==
             /\ active_conn' = [active_conn EXCEPT ![c] = nil]
 
-        on_init ==
+        on_still_valid ==
             /\ active_conn' = [active_conn EXCEPT
-                    ![c].status = "Init",
                     ![c].refcount = @ - 1,
                     ![c].locked = @ - 1
                 ]
@@ -196,14 +210,19 @@ DoDelete(n) ==
     /\ pc[n] = "DoDelete"
     /\ IF active_conn[c].refcount = 1
         THEN on_delete
-        ELSE on_init
+        ELSE on_still_valid
     /\ local_conn' = [local_conn EXCEPT ![n] = nil]
     /\ goto(n, "Init")
+    /\ UNCHANGED num_action
 
 -----------------------------------------------------------------------
 
 TerminateCond ==
-    /\ FALSE
+    /\ num_action = max_num_action
+    /\ \A n \in Node:
+        /\ pc[n] = "Init"
+    /\ \A c \in Conn:
+        /\ active_conn[c] = nil
 
 Terminated ==
     /\ TerminateCond
@@ -226,7 +245,13 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
+FairSpec == Spec /\ WF_vars(Next)
+
 -----------------------------------------------------------------------
+
+AlwaysTerminated == []<>TerminateCond
+
+----------------------
 
 UseConnWhenReady ==
     \A n \in Node:
@@ -239,9 +264,9 @@ UseConnWhenReady ==
 
 ----------------------
 
-FinishSetupOnlyWhenInit ==
+FinishSetupOnlyWhenPending ==
     \A n \in Node:
-        pc[n] = "FinishSetup" => active_conn[local_conn[n]].status = "Init"
+        pc[n] = "FinishSetup" => active_conn[local_conn[n]].status = "Pending"
 
 ----------------------
 
@@ -251,11 +276,8 @@ ActiveConnRefcountInv ==
 
 ----------------------
 
-StatusInitWhenSetup ==
+DeleteOnlyWhenPending ==
     \A n \in Node:
-        LET
-            status == active_conn[local_conn[n]].status
-        IN
-        pc[n] = "SetupDB" => status \in {"Init", "Ready"}
+        pc[n] = "DoDelete" => active_conn[local_conn[n]].status = "Pending"
 
 ====
