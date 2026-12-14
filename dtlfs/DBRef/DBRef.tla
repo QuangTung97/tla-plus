@@ -19,13 +19,18 @@ Null(S) == S \union {nil}
 State == [
     refcount: Nat,
     status: {"Pending", "Ready"},
-    locked: 0..1
+    locked: 0..1,
+
+    swap_lock: 0..1,
+    swapping: BOOLEAN,
+    swap_sema: 0..1
 ]
 
 PC == {
     "Init", "SetupDB", "FinishSetup",
     "UseConn", "DecRef", "ShutdownDB",
-    "DoDelete"
+    "DoDelete", "WaitSwapSema", "DoSwap",
+    "WaitOnSwapLock"
 }
 
 -----------------------------------------------------------------------
@@ -60,7 +65,11 @@ InitConn(n, c) ==
         state == [
             refcount |-> 1,
             status |-> "Pending",
-            locked |-> 0
+            locked |-> 0,
+
+            swap_lock |-> 0,
+            swapping |-> FALSE,
+            swap_sema |-> 0
         ]
     IN
     /\ pc[n] = "Init"
@@ -83,20 +92,41 @@ GetConn(n, c) ==
 
         on_setup ==
             /\ goto(n, "SetupDB")
-            /\ active_conn' = [active_conn EXCEPT
-                    ![c].refcount = @ + 1
-                ]
+            /\ active_conn' = [active_conn EXCEPT ![c].refcount = @ + 1]
+
+        on_swapping ==
+            /\ goto(n, "WaitOnSwapLock")
+            /\ UNCHANGED active_conn
     IN
     /\ pc[n] = "Init"
     /\ active_conn[c] # nil
     /\ allowAction
 
-    /\ IF active_conn[c].status = "Ready"
-        THEN on_normal
-        ELSE on_setup
+    /\ IF active_conn[c].swapping THEN
+            on_swapping
+        ELSE IF active_conn[c].status = "Ready" THEN
+            on_normal
+        ELSE
+            on_setup
 
     /\ local_conn' = [local_conn EXCEPT ![n] = c]
     /\ UNCHANGED num_conn
+
+-----------------------------------------------------------------------
+
+WaitOnSwapLock(n) ==
+    LET
+        c == local_conn[n]
+    IN
+    /\ pc[n] = "WaitOnSwapLock"
+    /\ active_conn[c] # nil => active_conn[c].swap_lock = 0
+
+    /\ goto(n, "Init")
+    /\ local_conn' = [local_conn EXCEPT ![n] = nil]
+
+    /\ UNCHANGED active_conn
+    /\ UNCHANGED num_conn
+    /\ UNCHANGED num_action
 
 -----------------------------------------------------------------------
 
@@ -154,13 +184,27 @@ UseConn(n) ==
 
 -----------------------------------------------------------------------
 
+decRefAndIncSwapSema(c) ==
+    LET
+        inc_sema_cond ==
+            /\ active_conn[c].swapping
+            /\ active_conn[c].refcount = 2
+
+        dec_active_conn == [active_conn EXCEPT ![c].refcount = @ - 1]
+
+        swap_sema_inc == [dec_active_conn EXCEPT ![c].swap_sema = @ + 1]
+    IN
+    IF inc_sema_cond
+        THEN active_conn' = swap_sema_inc
+        ELSE active_conn' = dec_active_conn
+
 DecRef(n) ==
     LET
         c == local_conn[n]
 
-        on_normal_dec ==
+        on_dec_ref ==
+            /\ decRefAndIncSwapSema(c)
             /\ goto(n, "Init")
-            /\ active_conn' = [active_conn EXCEPT ![c].refcount = @ - 1]
             /\ local_conn' = [local_conn EXCEPT ![n] = nil]
 
         on_shutdown ==
@@ -169,9 +213,10 @@ DecRef(n) ==
             /\ UNCHANGED local_conn
     IN
     /\ pc[n] = "DecRef"
-    /\ IF active_conn[c].refcount > 1
-        THEN on_normal_dec
-        ELSE on_shutdown
+    /\ IF active_conn[c].refcount > 1 THEN
+            on_dec_ref
+        ELSE
+            on_shutdown
     /\ UNCHANGED num_action
     /\ UNCHANGED num_conn
 
@@ -190,7 +235,7 @@ ShutdownDB(n) ==
             /\ UNCHANGED local_conn
 
         on_reject ==
-            /\ active_conn' = [active_conn EXCEPT ![c].refcount = @ - 1]
+            /\ decRefAndIncSwapSema(c)
             /\ goto(n, "Init")
             /\ local_conn' = [local_conn EXCEPT ![n] = nil]
     IN
@@ -229,6 +274,66 @@ DoDelete(n) ==
 
 -----------------------------------------------------------------------
 
+SwapDB(n) ==
+    LET
+        c == local_conn[n]
+
+        on_normal ==
+            /\ goto(n, "DoSwap")
+
+        on_wait ==
+            /\ goto(n, "WaitSwapSema")
+    IN
+    /\ pc[n] = "UseConn"
+    /\ allowAction
+    /\ active_conn[c].swap_lock = 0
+
+    /\ active_conn' = [active_conn EXCEPT
+            ![c].swap_lock = @ + 1,
+            ![c].swapping = TRUE
+        ]
+    /\ IF active_conn[c].refcount = 1
+        THEN on_normal
+        ELSE on_wait
+
+    /\ UNCHANGED num_conn
+    /\ UNCHANGED local_conn
+
+-----------------------------------------------------------------------
+
+DoSwap(n) ==
+    LET
+        c == local_conn[n]
+    IN
+    /\ pc[n] = "DoSwap"
+    /\ active_conn' = [active_conn EXCEPT
+            ![c].swap_lock = @ - 1,
+            ![c].swapping = FALSE
+        ]
+    /\ goto(n, "DecRef")
+
+    /\ UNCHANGED num_action
+    /\ UNCHANGED num_conn
+    /\ UNCHANGED local_conn
+
+-----------------------------------------------------------------------
+
+WaitSwapSema(n) ==
+    LET
+        c == local_conn[n]
+    IN
+    /\ pc[n] = "WaitSwapSema"
+    /\ active_conn[c].swap_sema > 0
+
+    /\ active_conn' = [active_conn EXCEPT ![c].swap_sema = @ - 1]
+    /\ goto(n, "DoSwap")
+
+    /\ UNCHANGED local_conn
+    /\ UNCHANGED num_conn
+    /\ UNCHANGED num_action
+
+-----------------------------------------------------------------------
+
 TerminateCond ==
     /\ num_action = max_num_action
     /\ \A n \in Node:
@@ -253,6 +358,10 @@ Next ==
         \/ DecRef(n)
         \/ ShutdownDB(n)
         \/ DoDelete(n)
+        \/ SwapDB(n)
+        \/ DoSwap(n)
+        \/ WaitSwapSema(n)
+        \/ WaitOnSwapLock(n)
     \/ Terminated
 
 Spec == Init /\ [][Next]_vars
@@ -300,5 +409,31 @@ NumConnAndLimit ==
     IN
     /\ num_conn = Cardinality(conn_set)
     /\ num_conn <= max_num_conn
+
+----------------------
+
+DoSwapWhenRefcountOne ==
+    \A n \in Node:
+        LET
+            state == active_conn[local_conn[n]]
+        IN
+        pc[n] = "DoSwap" =>
+            /\ state.refcount = 1
+            /\ state.status = "Ready"
+            /\ state.swap_lock = 1
+
+----------------------
+
+DoDeleteInv ==
+    \A n \in Node:
+        LET
+            state == active_conn[local_conn[n]]
+        IN
+        pc[n] = "DoDelete" =>
+            /\ state # nil
+            /\ state.locked = 1
+            /\ state.swap_lock = 0
+            /\ state.swapping = FALSE
+            /\ state.swap_sema = 0
 
 ====
