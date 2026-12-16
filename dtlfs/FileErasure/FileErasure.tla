@@ -1,7 +1,7 @@
 ---- MODULE FileErasure ----
 EXTENDS TLC, Integers, Sequences, FiniteSets
 
-CONSTANTS File, Storage, Value, max_num_blocks, num_parity, nil
+CONSTANTS File, Storage, max_num_blocks, num_parity, nil
 
 VARIABLES
     db_file, file_groups, tmp_values
@@ -76,13 +76,16 @@ computeReedSolomonElem(values, i, new_pos) ==
 
         upper_list == MapSeq(pos_list, LAMBDA x: new_pos - x)
         lower_list == MapSeq(pos_list, LAMBDA x: xi - x)
-    IN
-        (values[i][2] * MulSeq(upper_list)) \div MulSeq(lower_list)
 
-ASSUME computeReedSolomonElem(<<<<1, 13>>, <<2, 14>>>>, 1, 3) = -13
-ASSUME computeReedSolomonElem(<<<<1, 13>>, <<2, 14>>>>, 2, 3) = 28
-ASSUME computeReedSolomonElem(<<<<1, 13>>, <<2, 14>>>>, 1, 4) = -26
-ASSUME computeReedSolomonElem(<<<<1, 13>>, <<2, 14>>>>, 1, 1) = 13
+        top_val == values[i][2] * MulSeq(upper_list)
+        bottom_val == MulSeq(lower_list)
+    IN
+        <<top_val, bottom_val>>
+
+ASSUME computeReedSolomonElem(<<<<1, 13>>, <<2, 14>>>>, 1, 3) = <<13, -1>>
+ASSUME computeReedSolomonElem(<<<<1, 13>>, <<2, 14>>>>, 2, 3) = <<28, 1>>
+ASSUME computeReedSolomonElem(<<<<1, 13>>, <<2, 14>>>>, 1, 4) = <<26, -1>>
+ASSUME computeReedSolomonElem(<<<<1, 13>>, <<2, 14>>>>, 1, 1) = <<-13, -1>>
 
 ----------------------
 
@@ -92,8 +95,11 @@ computeReedSolomon(values, new_pos) ==
             computeReedSolomonElem(values, i, new_pos)
 
         elems == [i \in DOMAIN values |-> elem_fn(i)]
+
+        bot_total == MulSeq(MapSeq(elems, LAMBDA x: x[2]))
+        top_total == SumSeq(MapSeq(elems, LAMBDA x: x[1] * (bot_total \div x[2])))
     IN
-        SumSeq(elems)
+        top_total \div bot_total
 
 ----------------------
 
@@ -101,12 +107,15 @@ ASSUME computeReedSolomon(<<<<1, 13>>, <<2, 14>>>>, 3) = 15
 ASSUME computeReedSolomon(<<<<1, 13>>, <<2, 14>>>>, 1) = 13
 ASSUME computeReedSolomon(<<<<1, 13>>, <<2, 14>>>>, 2) = 14
 ASSUME computeReedSolomon(<<<<1, 13>>, <<2, 14>>>>, 4) = 16
-ASSUME computeReedSolomon(<<<<1, 13>>, <<4, 16>>>>, 2) = 13
+ASSUME computeReedSolomon(<<<<1, 13>>, <<4, 16>>>>, 2) = 14
 ASSUME computeReedSolomon(<<<<1, 13>>, <<2, 14>>, <<3, 18>>>>, 4) = 25
+ASSUME computeReedSolomon(<<<<1, 13>>, <<4, 25>>, <<3, 18>>>>, 2) = 14
 ASSUME computeReedSolomon(<<<<1, 13>>>>, 2) = 13
 ASSUME computeReedSolomon(<<<<2, 13>>>>, 1) = 13
 
 ----------------------------------------------------------------------------------
+
+Value == 31..32
 
 FileInfo == [
     num_blocks: Nat,
@@ -119,7 +128,6 @@ ChunkNum == 1..(max_num_blocks + num_parity)
 
 ChunkInfo == [
     num: ChunkNum,
-    storage: Storage,
     status: {"Writing"}
 ]
 
@@ -198,11 +206,16 @@ writeNewBlock(f, v) ==
             value |-> v
         ]
 
+        new_chunk == [
+            num |-> chunk,
+            status |-> "Writing"
+        ]
+
         new_info == [
             num |-> group,
             version |-> 1,
             num_blocks |-> 1,
-            chunks |-> <<>>
+            chunks |-> <<new_chunk>>
         ]
     IN
     /\ block <= 3
