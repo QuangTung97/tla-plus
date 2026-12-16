@@ -79,6 +79,15 @@ MulSeq(values) ==
 ASSUME MulSeq(<<3, 4, 5>>) = 60
 ASSUME MulSeq(<<>>) = 1
 
+----------------------
+
+ceilDiv(a, b) ==
+    (a + (b - 1)) \div b
+
+ASSUME ceilDiv(3, 2) = 2
+ASSUME ceilDiv(4, 2) = 2
+ASSUME ceilDiv(5, 2) = 3
+
 ----------------------------------------------------------------------------------
 
 \* values is a sequence of <<chunk, value>>
@@ -129,6 +138,25 @@ ASSUME computeReedSolomon(<<<<2, 13>>>>, 1) = 13
 
 ----------------------------------------------------------------------------------
 
+IsMapOf(f, A, B) ==
+    /\ DOMAIN f \subseteq A
+    /\ Range(f) \subseteq B
+
+MapPut(f, k, v) ==
+    LET
+        old_domain == DOMAIN f
+        new_domain == old_domain \union {k}
+        value_fn(x) ==
+            IF x \in old_domain
+                THEN f[x]
+                ELSE v
+    IN
+        [x \in new_domain |-> value_fn(x)]
+
+----------------------------------------------------------------------------------
+
+max_file_size == 1
+
 Value == 31..32
 
 Version == 40..49
@@ -140,9 +168,11 @@ FileInfo == [
     storages: Seq(Storage)
 ]
 
-GroupNum == 1..2
+GroupNum == 1..ceilDiv(max_file_size, max_num_blocks)
 
 ChunkNum == 1..(max_num_blocks + num_parity)
+
+FileChunk == File \X GroupNum \X ChunkNum
 
 ChunkInfo == [
     num: ChunkNum,
@@ -156,23 +186,14 @@ GroupInfo == [
     chunks: Seq(ChunkInfo)
 ]
 
-TmpValue == [
-    file: File,
-    group: GroupNum,
-    chunk: ChunkNum,
-    version: Version,
-    value: Value
-]
-
 StorageFile == [
     expected_size: Nat,
     version: Version
 ]
 
-FileChunk == File \X GroupNum \X ChunkNum
-
 StorageChunk == [
-    version: Version
+    version: Version,
+    value: Value
 ]
 
 ----------------------------------------------------------------------------------
@@ -181,39 +202,33 @@ TypeOK ==
     /\ db_file \in [File -> Null(FileInfo)]
     /\ last_version \in Version
     /\ file_groups \in [File -> Seq(GroupInfo)]
-    /\ tmp_values \subseteq TmpValue
+
+    /\ IsMapOf(tmp_values, Version, Value)
 
     /\ storage_file \in [Storage -> [File -> Null(StorageFile)]]
-    /\ storage_chunk \in [Storage -> [FileChunk -> Null(StorageChunk)]]
+    /\ /\ DOMAIN storage_chunk = Storage
+       /\ \A s \in Storage:
+            IsMapOf(storage_chunk[s], FileChunk, StorageChunk)
 
 Init ==
     /\ db_file = [f \in File |-> nil]
     /\ last_version = 40
     /\ file_groups = [f \in File |-> <<>>]
-    /\ tmp_values = {}
+
+    /\ tmp_values = <<>>
 
     /\ storage_file = [s \in Storage |-> [f \in File |-> nil]]
-    /\ storage_chunk = [s \in Storage |-> [c \in FileChunk |-> nil]]
+    /\ storage_chunk = [s \in Storage |-> <<>>]
 
 ----------------------------------------------------------------------------------
 
 groupNumFromBlockNum(block) ==
     ((block - 1) \div max_num_blocks) + 1
 
-ASSUME groupNumFromBlockNum(1) = 1
-ASSUME groupNumFromBlockNum(2) = 1
-ASSUME groupNumFromBlockNum(3) = 2
-ASSUME groupNumFromBlockNum(4) = 2
-ASSUME groupNumFromBlockNum(5) = 3
-
 ----------------------
 
 chunkNumFromBlockNum(block) ==
     ((block - 1) % max_num_blocks) + 1
-
-ASSUME chunkNumFromBlockNum(1) = 1
-ASSUME chunkNumFromBlockNum(2) = 2
-ASSUME chunkNumFromBlockNum(3) = 1
 
 ----------------------
 
@@ -268,14 +283,6 @@ writeNewBlock(f, v) ==
         group == groupNumFromBlockNum(block)
         chunk == chunkNumFromBlockNum(block)
 
-        tmp_entry == [
-            file |-> f,
-            group |-> group,
-            chunk |-> chunk,
-            version |-> last_version',
-            value |-> v
-        ]
-
         new_chunk == [
             num |-> chunk,
             version |-> last_version',
@@ -304,18 +311,59 @@ writeNewBlock(f, v) ==
                     ![f][group].chunks = updated_chunks
                 ]
     IN
-    /\ block <= 3
+    /\ block <= max_file_size
     /\ db_file' = [db_file EXCEPT ![f].expected_size = block]
     /\ last_version' = last_version + 1
     /\ IF group > Len(file_groups[f])
         THEN on_new_group
         ELSE on_update_group
-    /\ tmp_values' = tmp_values \union {tmp_entry}
+    /\ tmp_values' = MapPut(tmp_values, last_version', v)
 
 WriteBlock(f, v) ==
     /\ db_file[f] # nil
     /\ writeNewBlock(f, v)
     /\ UNCHANGED storage_vars
+
+----------------------------------------------------------------------------------
+
+doWriteChunk(s, f, g, c) ==
+    LET
+        info == file_groups[f][g].chunks[c]
+        version == info.version
+
+        fc == <<f, g, c>>
+
+        new_file_info == [
+            expected_size |-> db_file[f].expected_size,
+            version |-> version
+        ]
+
+        new_chunk_info == [
+            version |-> version,
+            value |-> tmp_values[version]
+        ]
+    IN
+    /\ info.status = "Writing"
+    /\ db_file[f].storages[c] = s
+    /\ version \in DOMAIN tmp_values
+    /\ fc \in DOMAIN storage_chunk[s] =>
+            storage_chunk[s][fc].version < version
+
+    /\ storage_file' = [storage_file EXCEPT ![s][f] = new_file_info]
+    /\ storage_chunk' = [storage_chunk EXCEPT
+            ![s] = MapPut(@, fc, new_chunk_info)
+        ]
+
+    /\ UNCHANGED tmp_values
+    /\ UNCHANGED db_file
+    /\ UNCHANGED file_groups
+    /\ UNCHANGED last_version
+
+WriteChunk(s, f) ==
+    /\ db_file[f] # nil
+    /\ \E g \in DOMAIN file_groups[f]:
+            \E c \in DOMAIN file_groups[f][g].chunks:
+                doWriteChunk(s, f, g, c)
 
 ----------------------------------------------------------------------------------
 
@@ -333,6 +381,8 @@ Next ==
         \/ CreateFile(f)
     \/ \E f \in File, v \in Value:
         \/ WriteBlock(f, v)
+    \/ \E s \in Storage, f \in File:
+        \/ WriteChunk(s, f)
     \/ Terminated
 
 Spec == Init /\ [][Next]_vars
