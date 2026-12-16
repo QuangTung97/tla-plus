@@ -4,10 +4,20 @@ EXTENDS TLC, Integers, Sequences, FiniteSets
 CONSTANTS File, Storage, max_num_blocks, num_parity, nil
 
 VARIABLES
+    db_file, last_version, file_groups, tmp_values,
+    storage_file, storage_chunk
+
+core_vars == <<
     db_file, last_version, file_groups, tmp_values
+>>
+
+storage_vars == <<
+    storage_file, storage_chunk
+>>
 
 vars == <<
-    db_file, last_version, file_groups, tmp_values
+    core_vars,
+    storage_vars
 >>
 
 ----------------------------------------------------------------------------------
@@ -130,7 +140,7 @@ FileInfo == [
     storages: Seq(Storage)
 ]
 
-GroupNum == 1..3
+GroupNum == 1..2
 
 ChunkNum == 1..(max_num_blocks + num_parity)
 
@@ -154,6 +164,17 @@ TmpValue == [
     value: Value
 ]
 
+StorageFile == [
+    expected_size: Nat,
+    version: Version
+]
+
+FileChunk == File \X GroupNum \X ChunkNum
+
+StorageChunk == [
+    version: Version
+]
+
 ----------------------------------------------------------------------------------
 
 TypeOK ==
@@ -162,11 +183,17 @@ TypeOK ==
     /\ file_groups \in [File -> Seq(GroupInfo)]
     /\ tmp_values \subseteq TmpValue
 
+    /\ storage_file \in [Storage -> [File -> Null(StorageFile)]]
+    /\ storage_chunk \in [Storage -> [FileChunk -> Null(StorageChunk)]]
+
 Init ==
     /\ db_file = [f \in File |-> nil]
     /\ last_version = 40
     /\ file_groups = [f \in File |-> <<>>]
     /\ tmp_values = {}
+
+    /\ storage_file = [s \in Storage |-> [f \in File |-> nil]]
+    /\ storage_chunk = [s \in Storage |-> [c \in FileChunk |-> nil]]
 
 ----------------------------------------------------------------------------------
 
@@ -217,6 +244,7 @@ CreateFile(f) ==
         /\ db_file' = [db_file EXCEPT ![f] = info(storages)]
     /\ UNCHANGED file_groups
     /\ UNCHANGED tmp_values
+    /\ UNCHANGED storage_vars
 
 ----------------------------------------------------------------------------------
 
@@ -287,6 +315,7 @@ writeNewBlock(f, v) ==
 WriteBlock(f, v) ==
     /\ db_file[f] # nil
     /\ writeNewBlock(f, v)
+    /\ UNCHANGED storage_vars
 
 ----------------------------------------------------------------------------------
 
