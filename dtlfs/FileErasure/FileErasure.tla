@@ -4,10 +4,10 @@ EXTENDS TLC, Integers, Sequences, FiniteSets
 CONSTANTS File, Storage, max_num_blocks, num_parity, nil
 
 VARIABLES
-    db_file, file_groups, tmp_values
+    db_file, last_version, file_groups, tmp_values
 
 vars == <<
-    db_file, file_groups, tmp_values
+    db_file, last_version, file_groups, tmp_values
 >>
 
 ----------------------------------------------------------------------------------
@@ -17,6 +17,10 @@ ASSUME Cardinality(Storage) >= max_num_blocks + num_parity
 ----------------------------------------------------------------------------------
 
 Null(S) == S \union {nil}
+
+----------------------
+
+Range(f) == {f[x]: x \in DOMAIN f}
 
 ----------------------
 
@@ -117,9 +121,13 @@ ASSUME computeReedSolomon(<<<<2, 13>>>>, 1) = 13
 
 Value == 31..32
 
+Version == 40..49
+
 FileInfo == [
-    num_blocks: Nat,
-    size: Nat
+    written_size: Nat,
+    expected_size: Nat,
+    version: Version,
+    storages: Seq(Storage)
 ]
 
 GroupNum == 1..3
@@ -128,12 +136,12 @@ ChunkNum == 1..(max_num_blocks + num_parity)
 
 ChunkInfo == [
     num: ChunkNum,
+    version: Version,
     status: {"Writing"}
 ]
 
 GroupInfo == [
     num: GroupNum,
-    version: Nat,
     num_blocks: Nat,
     chunks: Seq(ChunkInfo)
 ]
@@ -142,6 +150,7 @@ TmpValue == [
     file: File,
     group: GroupNum,
     chunk: ChunkNum,
+    version: Version,
     value: Value
 ]
 
@@ -149,11 +158,13 @@ TmpValue == [
 
 TypeOK ==
     /\ db_file \in [File -> Null(FileInfo)]
+    /\ last_version \in Version
     /\ file_groups \in [File -> Seq(GroupInfo)]
     /\ tmp_values \subseteq TmpValue
 
 Init ==
     /\ db_file = [f \in File |-> nil]
+    /\ last_version = 40
     /\ file_groups = [f \in File |-> <<>>]
     /\ tmp_values = {}
 
@@ -177,25 +188,55 @@ ASSUME chunkNumFromBlockNum(1) = 1
 ASSUME chunkNumFromBlockNum(2) = 2
 ASSUME chunkNumFromBlockNum(3) = 1
 
+----------------------
+
+StorageListMap ==
+    LET num_elem == max_num_blocks + num_parity IN
+    [1..num_elem -> Storage]
+
+----------------------
+
+isStorageList(storages) ==
+    Cardinality(Range(storages)) = Len(storages)
+
 ----------------------------------------------------------------------------------
 
 CreateFile(f) ==
     LET
-        info == [
-            num_blocks |-> 0,
-            size |-> 0
+        info(storages) == [
+            written_size |-> 0,
+            expected_size |-> 0,
+            version |-> last_version',
+            storages |-> storages
         ]
     IN
     /\ db_file[f] = nil
-    /\ db_file' = [db_file EXCEPT ![f] = info]
+    /\ last_version' = last_version + 1
+    /\ \E storages \in StorageListMap:
+        /\ isStorageList(storages)
+        /\ db_file' = [db_file EXCEPT ![f] = info(storages)]
     /\ UNCHANGED file_groups
     /\ UNCHANGED tmp_values
 
 ----------------------------------------------------------------------------------
 
+buildParityChunks(current, version) ==
+    LET
+        info(i) == [
+            num |-> Len(current) + i,
+            version |-> version,
+            status |-> "Writing"
+        ]
+
+        parity_chunks == [i \in 1..num_parity |-> info(i)]
+    IN
+    current \o parity_chunks
+
+----------------------------------------------------------------------------------
+
 writeNewBlock(f, v) ==
     LET
-        block == db_file[f].size + 1
+        block == db_file[f].expected_size + 1
         group == groupNumFromBlockNum(block)
         chunk == chunkNumFromBlockNum(block)
 
@@ -203,24 +244,44 @@ writeNewBlock(f, v) ==
             file |-> f,
             group |-> group,
             chunk |-> chunk,
+            version |-> last_version',
             value |-> v
         ]
 
         new_chunk == [
             num |-> chunk,
+            version |-> last_version',
             status |-> "Writing"
         ]
 
         new_info == [
             num |-> group,
-            version |-> 1,
             num_blocks |-> 1,
-            chunks |-> <<new_chunk>>
+            chunks |-> buildParityChunks(<<new_chunk>>, last_version')
         ]
+
+        on_new_group ==
+            /\ file_groups' = [file_groups EXCEPT ![f] = Append(@, new_info)]
+
+        old_info == file_groups[f][group]
+        old_chunks ==
+            SubSeq(old_info.chunks, 1, old_info.num_blocks)
+
+        updated_chunks ==
+            buildParityChunks(Append(old_chunks, new_chunk), last_version')
+
+        on_update_group ==
+            /\ file_groups' = [file_groups EXCEPT
+                    ![f][group].num_blocks = @ + 1,
+                    ![f][group].chunks = updated_chunks
+                ]
     IN
     /\ block <= 3
-    /\ db_file' = [db_file EXCEPT ![f].size = block]
-    /\ file_groups' = [file_groups EXCEPT ![f] = Append(@, new_info)]
+    /\ db_file' = [db_file EXCEPT ![f].expected_size = block]
+    /\ last_version' = last_version + 1
+    /\ IF group > Len(file_groups[f])
+        THEN on_new_group
+        ELSE on_update_group
     /\ tmp_values' = tmp_values \union {tmp_entry}
 
 WriteBlock(f, v) ==
