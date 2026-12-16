@@ -1,9 +1,13 @@
 ---- MODULE FileErasure ----
 EXTENDS TLC, Integers, Sequences, FiniteSets
 
-CONSTANTS File, Storage, max_num_blocks, num_parity, nil
+CONSTANTS
+    File, Storage, max_num_action,
+    max_num_blocks, num_parity, max_file_size,
+    nil
 
 VARIABLES
+    num_action,
     db_file, last_version, file_groups, tmp_values,
     storage_file, storage_chunk
 
@@ -16,6 +20,7 @@ storage_vars == <<
 >>
 
 vars == <<
+    num_action,
     core_vars,
     storage_vars
 >>
@@ -155,13 +160,12 @@ MapPut(f, k, v) ==
 
 ----------------------------------------------------------------------------------
 
-max_file_size == 1
-
 Value == 31..32
 
 Version == 40..49
 
 FileInfo == [
+    deleted: BOOLEAN,
     written_size: Nat,
     expected_size: Nat,
     version: Version,
@@ -177,12 +181,13 @@ FileChunk == File \X GroupNum \X ChunkNum
 ChunkInfo == [
     num: ChunkNum,
     version: Version,
-    status: {"Writing"}
+    status: {"Writing", "Ready"}
 ]
 
 GroupInfo == [
     num: GroupNum,
     num_blocks: Nat,
+    storages: Seq(Storage),
     chunks: Seq(ChunkInfo)
 ]
 
@@ -199,6 +204,7 @@ StorageChunk == [
 ----------------------------------------------------------------------------------
 
 TypeOK ==
+    /\ num_action \in 0..max_num_action
     /\ db_file \in [File -> Null(FileInfo)]
     /\ last_version \in Version
     /\ file_groups \in [File -> Seq(GroupInfo)]
@@ -211,6 +217,7 @@ TypeOK ==
             IsMapOf(storage_chunk[s], FileChunk, StorageChunk)
 
 Init ==
+    /\ num_action = 0
     /\ db_file = [f \in File |-> nil]
     /\ last_version = 40
     /\ file_groups = [f \in File |-> <<>>]
@@ -221,6 +228,12 @@ Init ==
     /\ storage_chunk = [s \in Storage |-> <<>>]
 
 ----------------------------------------------------------------------------------
+
+allowAction ==
+    /\ num_action < max_num_action
+    /\ num_action' = num_action + 1
+
+----------------------
 
 groupNumFromBlockNum(block) ==
     ((block - 1) \div max_num_blocks) + 1
@@ -246,6 +259,7 @@ isStorageList(storages) ==
 CreateFile(f) ==
     LET
         info(storages) == [
+            deleted |-> FALSE,
             written_size |-> 0,
             expected_size |-> 0,
             version |-> last_version',
@@ -253,6 +267,7 @@ CreateFile(f) ==
         ]
     IN
     /\ db_file[f] = nil
+    /\ allowAction
     /\ last_version' = last_version + 1
     /\ \E storages \in StorageListMap:
         /\ isStorageList(storages)
@@ -289,10 +304,13 @@ writeNewBlock(f, v) ==
             status |-> "Writing"
         ]
 
+        insert_chunks == buildParityChunks(<<new_chunk>>, last_version')
+
         new_info == [
             num |-> group,
             num_blocks |-> 1,
-            chunks |-> buildParityChunks(<<new_chunk>>, last_version')
+            storages |-> db_file[f].storages,
+            chunks |-> insert_chunks
         ]
 
         on_new_group ==
@@ -320,7 +338,10 @@ writeNewBlock(f, v) ==
     /\ tmp_values' = MapPut(tmp_values, last_version', v)
 
 WriteBlock(f, v) ==
+    /\ allowAction
     /\ db_file[f] # nil
+    /\ ~db_file[f].deleted
+
     /\ writeNewBlock(f, v)
     /\ UNCHANGED storage_vars
 
@@ -364,6 +385,33 @@ WriteChunk(s, f) ==
     /\ \E g \in DOMAIN file_groups[f]:
             \E c \in DOMAIN file_groups[f][g].chunks:
                 doWriteChunk(s, f, g, c)
+    /\ UNCHANGED num_action
+
+----------------------------------------------------------------------------------
+
+doFinishWriting(f, g, c) ==
+    LET
+        fc == <<f, g, c>>
+
+        group == file_groups[f][g]
+        s == group.storages[c]
+    IN
+    /\ fc \in DOMAIN storage_chunk[s]
+    /\ group.chunks[c].status = "Writing"
+
+    /\ file_groups' = [file_groups EXCEPT ![f][g].chunks[c].status = "Ready"]
+
+    /\ UNCHANGED db_file
+    /\ UNCHANGED last_version
+    /\ UNCHANGED num_action
+    /\ UNCHANGED tmp_values
+
+FinishWriting(f) ==
+    /\ db_file[f] # nil
+    /\ \E g \in DOMAIN file_groups[f]:
+            \E c \in DOMAIN file_groups[f][g].chunks:
+                doFinishWriting(f, g, c)
+    /\ UNCHANGED storage_vars
 
 ----------------------------------------------------------------------------------
 
@@ -379,6 +427,7 @@ Terminated ==
 Next ==
     \/ \E f \in File:
         \/ CreateFile(f)
+        \/ FinishWriting(f)
     \/ \E f \in File, v \in Value:
         \/ WriteBlock(f, v)
     \/ \E s \in Storage, f \in File:
@@ -399,5 +448,15 @@ GroupInfoInv ==
             /\ \A chunk \in DOMAIN group_info.chunks:
                     chunk = group_info.chunks[chunk].num
             /\ Len(group_info.chunks) = group_info.num_blocks + num_parity
+            /\ Len(group_info.storages) = Len(group_info.chunks)
+
+----------------------
+
+\* TODO add inv for written_size and Ready state
+\* TODO add delete logic
+\* TODO add inv between expected_size and deleted
+\* TODO add proper terminated condition
+\* TODO add migrate storages logic
+\* TODO how to deal with error when write chunk? => update expected size?
 
 ====
