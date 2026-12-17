@@ -6,7 +6,7 @@ CONSTANTS Storage, Value, max_num_blocks, max_num_action, nil
 VARIABLES
     num_action,
     db_file, file_blocks, last_version,
-    storage_file, storage_blocks
+    storage_file, storage_blocks, storage_versions
 
 core_vars == <<
     num_action,
@@ -14,7 +14,7 @@ core_vars == <<
 >>
 
 storage_vars == <<
-    storage_file, storage_blocks
+    storage_file, storage_blocks, storage_versions
 >>
 
 vars == <<
@@ -25,6 +25,15 @@ vars == <<
 ---------------------------------------------------------------------------
 
 Null(S) == S \union {nil}
+
+-------------------
+
+Min(S) == CHOOSE x \in S: \A y \in S: y >= x
+
+Max(S) == CHOOSE x \in S: \A y \in S: y <= x
+
+ASSUME Min({11, 12, 13}) = 11
+ASSUME Max({11, 12, 13}) = 13
 
 -------------------
 
@@ -60,12 +69,13 @@ FileInfo == [
     storage: Storage
 ]
 
-BlockInfo == [
+BlockVersion == [
     storage: Storage,
-    version: Version,
     value: Value,
     status: {"Writing", "Ready"}
 ]
+
+BlockVersionNum == Nat \X Version
 
 StorageFile == [
     version: Version,
@@ -73,8 +83,7 @@ StorageFile == [
 ]
 
 StorageBlock == [
-    version: Version,
-    value: Value
+    ready_version: Null(Version)
 ]
 
 ---------------------------------------------------------------------------
@@ -82,7 +91,6 @@ StorageBlock == [
 TypeOK ==
     /\ num_action \in 0..max_num_action
     /\ db_file \in Null(FileInfo)
-    /\ file_blocks \in Seq(BlockInfo)
     /\ last_version \in Version
 
     /\ storage_file \in [Storage -> Null(StorageFile)]
@@ -95,6 +103,7 @@ Init ==
 
     /\ storage_file = [s \in Storage |-> nil]
     /\ storage_blocks = [s \in Storage |-> <<>>]
+    /\ storage_versions = [s \in Storage |-> <<>>]
 
 ---------------------------------------------------------------------------
 
@@ -128,12 +137,12 @@ WriteNewBlock(v) ==
         b == Len(file_blocks) + 1
         s == db_file.storage
 
-        block == [
+        block_version == [
             storage |-> s,
-            version |-> last_version',
             value |-> v,
             status |-> "Writing"
         ]
+        block == MapPut(<<>>, last_version', block_version)
     IN
     /\ allowAction
     /\ db_file # nil
@@ -150,38 +159,56 @@ WriteNewBlock(v) ==
 
 ---------------------------------------------------------------------------
 
-doUpdateBlock(b, v) ==
+doUpdateBlock(b, val) ==
     LET
-        block == file_blocks[b]
+        max_v == Max(DOMAIN file_blocks[b])
+        max_version == file_blocks[b][max_v]
+
+        s == db_file.storage
+        v == last_version'
+
+        block_version == [
+            storage |-> s,
+            value |-> val,
+            status |-> "Writing"
+        ]
     IN
-    /\ block.value # v
+    /\ max_version.value # val
 
     /\ last_version' = last_version + 1
-    /\ file_blocks' = [file_blocks EXCEPT
-            ![b].version = last_version',
-            ![b].value = v,
-            ![b].status = "Writing"
-        ]
+    /\ file_blocks' = [file_blocks EXCEPT ![b] = MapPut(@, v, block_version)]
 
     /\ UNCHANGED db_file
     /\ UNCHANGED storage_vars
 
-UpdateBlock(v) ==
+UpdateBlock(val) ==
     /\ db_file # nil
     /\ allowAction
     /\ \E b \in DOMAIN file_blocks:
-        /\ doUpdateBlock(b, v)
+        /\ doUpdateBlock(b, val)
 
 ---------------------------------------------------------------------------
 
-doStorageWriteBlock(s, b) ==
+getReadyVersion(input_block) ==
     LET
-        block == file_blocks[b]
+        min_version == Min(DOMAIN input_block)
+    IN
+        IF input_block[min_version].status = "Ready"
+            THEN min_version
+            ELSE nil
+
+---------------------------------------------------------------------------
+
+doStorageWriteBlock(s, b, v) ==
+    LET
+        bv == <<b, v>>
+
+        block == file_blocks[b][v]
+        val == block.value
 
         disabled_cond ==
             /\ storage_file[s] # nil
-            /\ b \in DOMAIN storage_blocks[s]
-            /\ storage_blocks[s][b].version >= block.version
+            /\ bv \in DOMAIN storage_versions[s]
 
         file_info == [
             version |-> db_file.version,
@@ -189,8 +216,7 @@ doStorageWriteBlock(s, b) ==
         ]
 
         block_info == [
-            version |-> block.version,
-            value |-> block.value
+            ready_version |-> getReadyVersion(file_blocks[b])
         ]
     IN
     /\ ~disabled_cond
@@ -198,20 +224,24 @@ doStorageWriteBlock(s, b) ==
 
     /\ storage_file' = [storage_file EXCEPT ![s] = file_info]
     /\ storage_blocks' = [storage_blocks EXCEPT ![s] = MapPut(@, b, block_info)]
+    /\ storage_versions' = [storage_versions EXCEPT ![s] = MapPut(@, bv, val)]
 
     /\ UNCHANGED core_vars
 
 StorageWriteBlock(s) ==
     /\ db_file # nil
     /\ \E b \in DOMAIN file_blocks:
-        /\ doStorageWriteBlock(s, b)
+        \E v \in DOMAIN file_blocks[b]:
+            doStorageWriteBlock(s, b, v)
 
 ---------------------------------------------------------------------------
 
-doFinishWrite(s, b) ==
-    /\ file_blocks[b].status = "Writing"
-    /\ b \in DOMAIN storage_blocks[s]
-    /\ file_blocks[b].version = storage_blocks[s][b].version
+doFinishWrite(s, b, v) ==
+    LET
+        bv == <<b, v>>
+    IN
+    /\ file_blocks[b][v].status = "Writing"
+    /\ bv \in DOMAIN storage_versions[s]
 
     /\ file_blocks' = [file_blocks EXCEPT ![b].status = "Ready"]
     /\ db_file' = [db_file EXCEPT !.written_size = @ + 1]
@@ -223,7 +253,8 @@ doFinishWrite(s, b) ==
 FinishWrite(s) ==
     /\ db_file # nil
     /\ \E b \in DOMAIN file_blocks:
-        doFinishWrite(s, b)
+        \E v \in DOMAIN file_blocks[b]:
+            doFinishWrite(s, b, v)
 
 ---------------------------------------------------------------------------
 
@@ -253,9 +284,21 @@ Spec == Init /\ [][Next]_vars
 
 ---------------------------------------------------------------------------
 
-StorageBlockTypeOK ==
+FileBlocksTypeOK ==
+    \A b \in DOMAIN file_blocks:
+        IsMapOf(file_blocks[b], Version, BlockVersion)
+
+-------------------
+
+StorageBlocksTypeOK ==
     /\ DOMAIN storage_blocks = Storage
     /\ \A s \in Storage: IsMapOf(storage_blocks[s], Nat, StorageBlock)
+
+-------------------
+
+StorageVersionsTypeOK ==
+    /\ DOMAIN storage_versions = Storage
+    /\ \A s \in Storage: IsMapOf(storage_versions[s], BlockVersionNum, Value)
 
 -------------------
 
@@ -265,14 +308,22 @@ FileExpectedSizeInv ==
 
 -------------------
 
+\* TODO check block versions at most one Ready version, and is the smallest
+
+-------------------
+
 VersionValueMatchWhenReady ==
     \A b \in DOMAIN file_blocks:
         LET
-            block == file_blocks[b]
+            version_set == DOMAIN file_blocks[b]
+            min_version == Min(version_set)
+
+            block == file_blocks[b][min_version]
             s == block.storage
 
             pre_cond ==
-                block.status = "Ready"
+                /\ Cardinality(version_set) = 1
+                /\ block.status = "Ready"
 
             cond ==
                 /\ b \in DOMAIN storage_blocks[s]
@@ -287,12 +338,15 @@ FileWrittenSizeInv ==
     LET
         new_size == db_file.written_size + 1
 
+        version_set == DOMAIN file_blocks[new_size]
+        min_version == Min(version_set)
+
         pre_cond ==
             /\ db_file # nil
             /\ new_size <= Len(file_blocks)
 
         cond ==
-            /\ file_blocks[new_size].status = "Writing"
+            /\ file_blocks[new_size][min_version].status = "Writing"
     IN
         pre_cond => cond
 
