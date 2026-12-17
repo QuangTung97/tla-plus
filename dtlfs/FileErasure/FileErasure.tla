@@ -295,44 +295,45 @@ buildParityChunks(current, version) ==
 writeNewBlock(f, v) ==
     LET
         block == db_file[f].expected_size + 1
-        group == groupNumFromBlockNum(block)
-        chunk == chunkNumFromBlockNum(block)
+        g == groupNumFromBlockNum(block)
+        c == chunkNumFromBlockNum(block)
 
         new_chunk == [
-            num |-> chunk,
+            num |-> c,
             version |-> last_version',
             status |-> "Writing"
         ]
 
         insert_chunks == buildParityChunks(<<new_chunk>>, last_version')
 
-        new_info == [
-            num |-> group,
+        new_group == [
+            num |-> g,
             num_blocks |-> 1,
-            storages |-> db_file[f].storages,
+            storages |-> SubSeq(db_file[f].storages, 1, Len(insert_chunks)),
             chunks |-> insert_chunks
         ]
 
         on_new_group ==
-            /\ file_groups' = [file_groups EXCEPT ![f] = Append(@, new_info)]
+            /\ file_groups' = [file_groups EXCEPT ![f] = Append(@, new_group)]
 
-        old_info == file_groups[f][group]
+        old_group == file_groups[f][g]
         old_chunks ==
-            SubSeq(old_info.chunks, 1, old_info.num_blocks)
+            SubSeq(old_group.chunks, 1, old_group.num_blocks)
 
         updated_chunks ==
             buildParityChunks(Append(old_chunks, new_chunk), last_version')
 
         on_update_group ==
             /\ file_groups' = [file_groups EXCEPT
-                    ![f][group].num_blocks = @ + 1,
-                    ![f][group].chunks = updated_chunks
+                    ![f][g].num_blocks = @ + 1,
+                    ![f][g].chunks = updated_chunks,
+                    ![f][g].storages = Append(@, db_file[f].storages[c])
                 ]
     IN
     /\ block <= max_file_size
     /\ db_file' = [db_file EXCEPT ![f].expected_size = block]
     /\ last_version' = last_version + 1
-    /\ IF group > Len(file_groups[f])
+    /\ IF g > Len(file_groups[f])
         THEN on_new_group
         ELSE on_update_group
     /\ tmp_values' = MapPut(tmp_values, last_version', v)
@@ -389,19 +390,41 @@ WriteChunk(s, f) ==
 
 ----------------------------------------------------------------------------------
 
+RECURSIVE increaseNumWritten(_, _)
+
+increaseNumWritten(sum, input_groups) ==
+    LET
+        group == input_groups[1]
+
+        written_chunks == {
+            c \in DOMAIN group.chunks:
+                group.chunks[c].status = "Ready"
+        }
+    IN
+    IF Len(input_groups) = 0 THEN
+        sum
+    ELSE IF Cardinality(written_chunks) < group.num_blocks THEN
+        sum
+    ELSE
+        increaseNumWritten(sum + group.num_blocks, Tail(input_groups))
+
+----------------------------------------------------------------------------------
+
 doFinishWriting(f, g, c) ==
     LET
         fc == <<f, g, c>>
 
         group == file_groups[f][g]
         s == group.storages[c]
+
+        new_size == increaseNumWritten(0, file_groups'[f])
     IN
     /\ fc \in DOMAIN storage_chunk[s]
     /\ group.chunks[c].status = "Writing"
 
     /\ file_groups' = [file_groups EXCEPT ![f][g].chunks[c].status = "Ready"]
+    /\ db_file' = [db_file EXCEPT ![f].written_size = new_size]
 
-    /\ UNCHANGED db_file
     /\ UNCHANGED last_version
     /\ UNCHANGED num_action
     /\ UNCHANGED tmp_values
@@ -452,7 +475,24 @@ GroupInfoInv ==
 
 ----------------------
 
-\* TODO add inv for written_size and Ready state
+WrittenSizeAndChunkReadyInv ==
+    \A f \in File:
+        LET
+            g == groupNumFromBlockNum(db_file[f].written_size + 1)
+
+            pre_cond ==
+                /\ db_file[f] # nil
+                /\ g <= Len(file_groups[f])
+
+            group == file_groups[f][g]
+
+            written_chunks ==
+                {c \in DOMAIN group.chunks: group.chunks[c].status = "Ready"}
+        IN
+        pre_cond => Cardinality(written_chunks) < group.num_blocks
+
+----------------------
+
 \* TODO add delete logic
 \* TODO add inv between expected_size and deleted
 \* TODO add proper terminated condition
