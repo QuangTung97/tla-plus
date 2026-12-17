@@ -243,7 +243,7 @@ doFinishWrite(s, b, v) ==
     /\ file_blocks[b][v].status = "Writing"
     /\ bv \in DOMAIN storage_versions[s]
 
-    /\ file_blocks' = [file_blocks EXCEPT ![b].status = "Ready"]
+    /\ file_blocks' = [file_blocks EXCEPT ![b][v].status = "Ready"]
     /\ db_file' = [db_file EXCEPT !.written_size = @ + 1]
 
     /\ UNCHANGED last_version
@@ -262,7 +262,12 @@ TerminateCond ==
     /\ db_file # nil
     /\ db_file.expected_size = db_file.written_size
     /\ \A b \in DOMAIN file_blocks:
-        /\ file_blocks[b].status = "Ready"
+        LET
+            version_set == DOMAIN file_blocks[b]
+            min_v == Min(version_set)
+        IN
+        /\ Cardinality(version_set) = 1
+        /\ file_blocks[b][min_v].status = "Ready"
 
 Terminated ==
     /\ TerminateCond
@@ -316,19 +321,20 @@ VersionValueMatchWhenReady ==
     \A b \in DOMAIN file_blocks:
         LET
             version_set == DOMAIN file_blocks[b]
-            min_version == Min(version_set)
+            min_v == Min(version_set)
 
-            block == file_blocks[b][min_version]
+            block == file_blocks[b][min_v]
             s == block.storage
+
+            bv == <<b, min_v>>
 
             pre_cond ==
                 /\ Cardinality(version_set) = 1
                 /\ block.status = "Ready"
 
             cond ==
-                /\ b \in DOMAIN storage_blocks[s]
-                /\ storage_blocks[s][b].version = block.version
-                /\ storage_blocks[s][b].value = block.value
+                /\ bv \in DOMAIN storage_versions[s]
+                /\ storage_versions[s][bv] = block.value
         IN
             pre_cond => cond
 
