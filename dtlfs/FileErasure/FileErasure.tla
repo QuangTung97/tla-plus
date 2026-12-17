@@ -62,6 +62,32 @@ ASSUME DeleteSeq(<<11, 12, 13>>, 2) = <<11, 13>>
 
 ----------------------
 
+RECURSIVE FindSeq(_, _)
+
+FindSeq(pred(_), values) ==
+    IF Len(values) = 0 THEN
+        1
+    ELSE IF pred(values[1]) THEN
+        1
+    ELSE
+        1 + FindSeq(pred, Tail(values))
+
+ASSUME FindSeq(LAMBDA x: x = 12, <<11, 12, 13>>) = 2
+ASSUME FindSeq(LAMBDA x: x = 14, <<11, 12, 13>>) = 4
+ASSUME FindSeq(LAMBDA x: x = 12, <<>>) = 1
+
+----------------------
+
+DeleteFrom(values, fn(_)) ==
+    LET
+        last == FindSeq(fn, values) - 1
+    IN
+        [i \in 1..last |-> values[i]]
+
+ASSUME DeleteFrom(<<11, 12, nil, 13, nil>>, LAMBDA x: x = nil) = <<11, 12>>
+
+----------------------
+
 RECURSIVE SumSeq(_)
 
 SumSeq(values) ==
@@ -478,18 +504,30 @@ GroupInfoInv ==
 WrittenSizeAndChunkReadyInv ==
     \A f \in File:
         LET
-            g == groupNumFromBlockNum(db_file[f].written_size + 1)
-
             pre_cond ==
                 /\ db_file[f] # nil
-                /\ g <= Len(file_groups[f])
 
-            group == file_groups[f][g]
+            groups == file_groups[f]
 
-            written_chunks ==
-                {c \in DOMAIN group.chunks: group.chunks[c].status = "Ready"}
+            is_fully_written(group) ==
+                LET
+                    ready_chunks == {
+                        c \in DOMAIN group.chunks:
+                        group.chunks[c].status = "Ready"
+                    }
+                IN
+                Cardinality(ready_chunks) = group.num_blocks
+
+            map_fn(group) ==
+                IF is_fully_written(group)
+                    THEN group.num_blocks
+                    ELSE 0
+
+            written_blocks == DeleteFrom(
+                MapSeq(groups, map_fn), LAMBDA x: x = nil
+            )
         IN
-        pre_cond => Cardinality(written_chunks) < group.num_blocks
+        pre_cond => SumSeq(written_blocks) = db_file[f].written_size
 
 ----------------------
 
