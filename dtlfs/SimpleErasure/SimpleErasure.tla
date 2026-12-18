@@ -84,7 +84,8 @@ FileInfo == [
     storage: Storage,
     truncating: BOOLEAN,
     syncing: SUBSET Storage,
-    migrated_at: Null(Nat)
+    migrated_at: Null(Nat),
+    deleting: SUBSET Storage
 ]
 
 BlockVersion == [
@@ -137,7 +138,8 @@ CreateFile(s) ==
             version |-> 10,
             truncating |-> FALSE,
             syncing |-> {},
-            migrated_at |-> nil
+            migrated_at |-> nil,
+            deleting |-> {}
         ]
     IN
     /\ db_file = nil
@@ -210,7 +212,7 @@ doUpdateBlock(b, val) ==
 UpdateBlock(val) ==
     /\ db_file # nil
     /\ allowAction
-    /\ \E b \in DOMAIN file_blocks:
+    /\ \E b \in 1..db_file.expected_size:
         /\ doUpdateBlock(b, val)
 
 ---------------------------------------------------------------------------
@@ -226,24 +228,43 @@ updateMigratedAt(curr, size) ==
 ---------------------------------------------------------------------------
 
 doTruncateFile(new_size) ==
+    LET
+        new_migrated_at == updateMigratedAt(
+            db_file.migrated_at, new_size
+        )
+
+        new_deleting(old) ==
+            IF new_migrated_at = nil
+                THEN {}
+                ELSE old
+
+        add_to_syncing ==
+            db_file.syncing \union {db_file.storage}
+
+        new_syncing ==
+            IF new_migrated_at = nil
+                THEN add_to_syncing \union db_file.deleting
+                ELSE add_to_syncing
+    IN
     db_file' = [db_file EXCEPT
         !.expected_size = new_size,
         !.written_size = Min({@, new_size}),
         !.version = last_version',
         !.truncating = TRUE,
-        !.syncing = @ \union {db_file.storage},
-        !.migrated_at = updateMigratedAt(@, new_size)
+        !.syncing = new_syncing,
+        !.migrated_at = new_migrated_at,
+        !.deleting = new_deleting(@)
     ]
 
 TruncateFile ==
     /\ db_file # nil
+    /\ allowAction
 
     /\ last_version' = last_version + 1
     /\ \E size \in 0..(db_file.expected_size - 1):
         /\ doTruncateFile(size)
 
     /\ UNCHANGED file_blocks
-    /\ UNCHANGED num_action
     /\ UNCHANGED storage_vars
 
 ---------------------------------------------------------------------------
@@ -270,6 +291,13 @@ SwitchStorage(s) ==
     LET
         migrated_at ==
             updateMigratedAt(0, db_file.expected_size)
+
+        adding ==
+            IF migrated_at = nil
+                THEN {}
+                ELSE {db_file.storage}
+
+        new_deleting == (db_file.deleting \union adding) \ {s}
     IN
     /\ allowAction
     /\ db_file # nil
@@ -279,7 +307,8 @@ SwitchStorage(s) ==
     /\ db_file' = [db_file EXCEPT
             !.storage = s,
             !.migrated_at = migrated_at,
-            !.syncing = @ \union {db_file.storage},
+            !.syncing = @ \ adding,
+            !.deleting = new_deleting,
             !.version = last_version'
         ]
 
@@ -509,7 +538,7 @@ TerminateCond ==
     /\ MapDomainSize(storage_blocks[db_file.storage]) = db_file.expected_size
     /\ \A s \in Storage:
         s # db_file.storage =>
-            Len(storage_blocks[s]) = 0
+            MapDomainSize(storage_blocks[s]) = 0
 
 Terminated ==
     /\ TerminateCond
@@ -730,6 +759,14 @@ FileMigratedAtInv ==
     IN
     pre_cond =>
             db_file.migrated_at < db_file.expected_size
+
+-------------------
+
+FileDeletingSetInv ==
+    db_file # nil =>
+        /\ db_file.migrated_at # nil <=> db_file.deleting # {}
+        /\ db_file.storage \notin db_file.deleting
+        /\ db_file.deleting \intersect db_file.syncing = {}
 
 -------------------
 
