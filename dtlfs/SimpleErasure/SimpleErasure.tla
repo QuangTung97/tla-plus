@@ -81,7 +81,8 @@ FileInfo == [
     written_size: Nat,
     expected_size: Nat,
     version: Version,
-    storage: Storage
+    storage: Storage,
+    truncating: BOOLEAN
 ]
 
 BlockVersion == [
@@ -130,7 +131,8 @@ CreateFile(s) ==
             expected_size |-> 0,
             written_size |-> 0,
             storage |-> s,
-            version |-> 10
+            version |-> 10,
+            truncating |-> FALSE
         ]
     IN
     /\ db_file = nil
@@ -197,6 +199,27 @@ UpdateBlock(val) ==
     /\ allowAction
     /\ \E b \in DOMAIN file_blocks:
         /\ doUpdateBlock(b, val)
+
+---------------------------------------------------------------------------
+
+doTruncateFile(new_size) ==
+    /\ db_file' = [db_file EXCEPT
+            !.expected_size = new_size,
+            !.version = last_version',
+            !.truncating = TRUE
+        ]
+
+TruncateFile ==
+    /\ db_file # nil
+
+    /\ last_version' = last_version + 1
+    /\ \E size \in 0..(db_file.expected_size - 1):
+        /\ doTruncateFile(size)
+
+    /\ UNCHANGED file_blocks
+    /\ UNCHANGED num_action
+    /\ UNCHANGED storage_vars
+
 
 ---------------------------------------------------------------------------
 
@@ -308,6 +331,7 @@ FinishWrite(s) ==
 
 TerminateCond ==
     /\ db_file # nil
+    /\ ~db_file.truncating
     /\ db_file.expected_size = db_file.written_size
     /\ \A b \in DOMAIN file_blocks:
         LET
@@ -316,6 +340,10 @@ TerminateCond ==
         IN
         /\ Cardinality(version_set) = 1
         /\ file_blocks[b][min_v].status = "Ready"
+    /\ MapDomainSize(storage_blocks[db_file.storage]) = db_file.expected_size
+    /\ \A s \in Storage:
+        s # db_file.storage =>
+            Len(storage_blocks[s]) = 0
 
 Terminated ==
     /\ TerminateCond
@@ -331,6 +359,7 @@ Next ==
     \/ \E v \in Value:
         \/ WriteNewBlock(v)
         \/ UpdateBlock(v)
+    \/ TruncateFile
     \/ Terminated
 
 Spec == Init /\ [][Next]_vars
@@ -363,7 +392,7 @@ StorageVersionsTypeOK ==
 
 FileExpectedSizeInv ==
     db_file # nil =>
-        /\ db_file.expected_size = Len(file_blocks)
+        ~db_file.truncating <=> db_file.expected_size = Len(file_blocks)
 
 -------------------
 
