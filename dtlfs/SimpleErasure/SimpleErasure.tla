@@ -279,6 +279,7 @@ SwitchStorage(s) ==
     /\ db_file' = [db_file EXCEPT
             !.storage = s,
             !.migrated_at = migrated_at,
+            !.syncing = @ \union {db_file.storage},
             !.version = last_version'
         ]
 
@@ -308,10 +309,8 @@ getStorageTruncating(input_blocks, new_size) ==
 
 ---------------------------------------------------------------------------
 
-updateStorageFile(s) ==
+updateStorageFile(s, new_size) ==
     LET
-        new_size == db_file.expected_size
-
         file_info == [
             version |-> db_file.version,
             size |-> new_size,
@@ -323,9 +322,9 @@ updateStorageFile(s) ==
                 storage_file[s].version < db_file.version
     IN
     IF allow_update THEN
-        storage_file' = [storage_file EXCEPT ![s] = file_info]
+        file_info
     ELSE
-        UNCHANGED storage_file
+        storage_file[s]
 
 updateStorageReadyVersion(s, b, new_version) ==
     LET
@@ -355,6 +354,8 @@ doStorageWriteBlock(s, b, v) ==
         block == file_blocks[b][v]
         val == block.value
 
+        file_info == updateStorageFile(s, db_file.expected_size)
+
         ready_version == getReadyVersion(file_blocks[b])
 
         update_versions(old) ==
@@ -367,10 +368,10 @@ doStorageWriteBlock(s, b, v) ==
                 MapDeleteFn(updated, LAMBDA k: k[1] = b /\ k[2] < ready_version)
     IN
     /\ bv \notin DOMAIN storage_versions[s]
-    /\ b <= db_file.expected_size \* MUST BE CAREFUL on real implement
+    /\ b <= file_info.size
     /\ block.storage = s
 
-    /\ updateStorageFile(s)
+    /\ storage_file' = [storage_file EXCEPT ![s] = file_info]
     /\ updateStorageReadyVersion(s, b, ready_version)
     /\ storage_versions' = [storage_versions EXCEPT ![s] = update_versions(@)]
 
@@ -385,11 +386,19 @@ StorageWriteBlock(s) ==
 ---------------------------------------------------------------------------
 
 StorageSyncInfo(s) ==
+    LET
+        new_size ==
+            IF db_file.storage = s
+                THEN db_file.expected_size
+                ELSE 0
+
+        file_info == updateStorageFile(s, new_size)
+    IN
     /\ db_file # nil
     /\ s \in db_file.syncing
 
     /\ db_file' = [db_file EXCEPT !.syncing = @ \ {s}]
-    /\ updateStorageFile(s)
+    /\ storage_file' = [storage_file EXCEPT ![s] = file_info]
 
     /\ UNCHANGED storage_blocks
     /\ UNCHANGED storage_versions
@@ -487,6 +496,7 @@ TerminateCond ==
     /\ ~db_file.truncating
     /\ db_file.syncing = {}
     /\ db_file.expected_size = db_file.written_size
+    /\ db_file.migrated_at = nil
 
     /\ \A b \in DOMAIN file_blocks:
         LET
