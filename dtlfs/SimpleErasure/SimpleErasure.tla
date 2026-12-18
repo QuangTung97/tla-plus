@@ -85,7 +85,8 @@ FileInfo == [
     truncating: BOOLEAN,
     syncing: SUBSET Storage,
     migrated_at: Null(Nat),
-    deleting: SUBSET Storage
+    deleting: SUBSET Storage,
+    deleted: BOOLEAN
 ]
 
 BlockVersion == [
@@ -139,7 +140,8 @@ CreateFile(s) ==
             truncating |-> FALSE,
             syncing |-> {},
             migrated_at |-> nil,
-            deleting |-> {}
+            deleting |-> {},
+            deleted |-> FALSE
         ]
     IN
     /\ db_file = nil
@@ -149,6 +151,12 @@ CreateFile(s) ==
     /\ UNCHANGED last_version
     /\ UNCHANGED file_blocks
     /\ UNCHANGED storage_vars
+
+---------------------------------------------------------------------------
+
+fileNotDeleted ==
+    /\ db_file # nil
+    /\ ~db_file.deleted
 
 ---------------------------------------------------------------------------
 
@@ -170,7 +178,7 @@ WriteNewBlock(v) ==
             b = Len(file_blocks)
     IN
     /\ allowAction
-    /\ db_file # nil
+    /\ fileNotDeleted
     /\ b <= max_num_blocks
 
     /\ last_version' = last_version + 1
@@ -210,8 +218,8 @@ doUpdateBlock(b, val) ==
     /\ UNCHANGED storage_vars
 
 UpdateBlock(val) ==
-    /\ db_file # nil
     /\ allowAction
+    /\ fileNotDeleted
     /\ \E b \in 1..db_file.expected_size:
         /\ doUpdateBlock(b, val)
 
@@ -236,6 +244,21 @@ updateFileDeleting(input_file) ==
             !.deleting = {},
             !.syncing = @ \union old_deleting
         ]
+
+---------------------------------------------------------------------------
+
+doDeleteFile(input_file) ==
+    LET
+        ready_to_delete ==
+            /\ input_file.deleted
+            /\ input_file.expected_size = 0
+            /\ input_file.syncing = {}
+            /\ input_file.migrated_at = nil
+            /\ ~input_file.truncating
+    IN
+    IF ready_to_delete
+        THEN nil
+        ELSE input_file
 
 ---------------------------------------------------------------------------
 
@@ -267,13 +290,15 @@ TruncateFile ==
 DeleteBlock ==
     LET
         new_size == Len(file_blocks) - 1
+
+        file01 == [db_file EXCEPT !.truncating = FALSE]
     IN
     /\ db_file # nil
     /\ db_file.truncating
 
     /\ file_blocks' = SubSeq(file_blocks, 1, new_size)
     /\ IF new_size = db_file.expected_size
-        THEN db_file' = [db_file EXCEPT !.truncating = FALSE]
+        THEN db_file' = doDeleteFile(file01)
         ELSE UNCHANGED db_file
 
     /\ UNCHANGED last_version
@@ -329,6 +354,23 @@ MigrateBlock ==
         ]
 
     /\ UNCHANGED num_action
+    /\ UNCHANGED storage_vars
+
+---------------------------------------------------------------------------
+
+DeleteFile ==
+    LET
+        file == [db_file EXCEPT !.deleted = TRUE]
+    IN
+    /\ allowAction
+    /\ db_file # nil
+    /\ ~db_file.deleted
+    /\ db_file.expected_size = 0
+
+    /\ db_file' = doDeleteFile(file)
+
+    /\ UNCHANGED file_blocks
+    /\ UNCHANGED last_version
     /\ UNCHANGED storage_vars
 
 ---------------------------------------------------------------------------
@@ -439,11 +481,13 @@ StorageSyncInfo(s) ==
                 ELSE 0
 
         file_info == updateStorageFile(s, new_size)
+
+        file01 == [db_file EXCEPT !.syncing = @ \ {s}]
     IN
     /\ db_file # nil
     /\ s \in db_file.syncing
 
-    /\ db_file' = [db_file EXCEPT !.syncing = @ \ {s}]
+    /\ db_file' = doDeleteFile(file01)
     /\ storage_file' = [storage_file EXCEPT ![s] = file_info]
 
     /\ UNCHANGED storage_blocks
@@ -537,13 +581,19 @@ FinishWrite(s) ==
 
 ---------------------------------------------------------------------------
 
-TerminateCond ==
-    /\ db_file # nil
+dbFileTerminateCond ==
     /\ ~db_file.truncating
     /\ db_file.syncing = {}
     /\ db_file.expected_size = db_file.written_size
     /\ db_file.migrated_at = nil
+    /\ ~db_file.deleted
 
+    /\ MapDomainSize(storage_blocks[db_file.storage]) = db_file.expected_size
+    /\ \A s \in Storage:
+        s # db_file.storage =>
+            MapDomainSize(storage_blocks[s]) = 0
+
+TerminateCond ==
     /\ \A b \in DOMAIN file_blocks:
         LET
             version_set == DOMAIN file_blocks[b]
@@ -552,10 +602,7 @@ TerminateCond ==
         /\ Cardinality(version_set) = 1
         /\ file_blocks[b][min_v].status = "Ready"
 
-    /\ MapDomainSize(storage_blocks[db_file.storage]) = db_file.expected_size
-    /\ \A s \in Storage:
-        s # db_file.storage =>
-            MapDomainSize(storage_blocks[s]) = 0
+    /\ db_file # nil => dbFileTerminateCond
 
 Terminated ==
     /\ TerminateCond
@@ -577,6 +624,7 @@ Next ==
     \/ TruncateFile
     \/ DeleteBlock
     \/ MigrateBlock
+    \/ DeleteFile
     \/ Terminated
 
 Spec == Init /\ [][Next]_vars
@@ -785,6 +833,21 @@ FileDeletingSetInv ==
         /\ db_file.migrated_at # nil <=> db_file.deleting # {}
         /\ db_file.storage \notin db_file.deleting
         /\ db_file.deleting \intersect db_file.syncing = {}
+
+-------------------
+
+FileDeletedInv ==
+    LET
+        pre_cond ==
+            /\ db_file # nil
+            /\ db_file.syncing = {}
+            /\ db_file.deleting = {}
+            /\ db_file.expected_size = 0
+            /\ db_file.migrated_at = nil
+            /\ ~db_file.truncating
+    IN
+    /\ pre_cond => ~db_file.deleted
+    /\ db_file = nil => Len(file_blocks) = 0
 
 -------------------
 
