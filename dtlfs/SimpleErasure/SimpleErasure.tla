@@ -317,6 +317,36 @@ SwitchStorage(s) ==
 
 ---------------------------------------------------------------------------
 
+MigrateBlock ==
+    LET
+        b == db_file.migrated_at + 1
+
+        new_migrated_at ==
+            updateMigratedAt(b, db_file.expected_size)
+
+        max_v == Max(DOMAIN file_blocks[b])
+        max_val == file_blocks[b][max_v].value
+
+        block_version == [
+            storage |-> db_file.storage,
+            value |-> max_val,
+            status |-> "Writing"
+        ]
+    IN
+    /\ db_file # nil
+    /\ db_file.migrated_at # nil
+
+    /\ last_version' = last_version + 1
+    /\ db_file' = [db_file EXCEPT !.migrated_at = new_migrated_at]
+    /\ file_blocks' = [file_blocks EXCEPT
+            ![b] = MapPut(@, last_version', block_version)
+        ]
+
+    /\ UNCHANGED num_action
+    /\ UNCHANGED storage_vars
+
+---------------------------------------------------------------------------
+
 getReadyVersion(input_block) ==
     LET
         min_version == Min(DOMAIN input_block)
@@ -559,6 +589,7 @@ Next ==
         \/ UpdateBlock(v)
     \/ TruncateFile
     \/ DeleteBlock
+    \/ MigrateBlock
     \/ Terminated
 
 Spec == Init /\ [][Next]_vars
