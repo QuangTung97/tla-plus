@@ -150,7 +150,7 @@ CreateFile(s) ==
 
 WriteNewBlock(v) ==
     LET
-        b == Len(file_blocks) + 1
+        b == db_file.expected_size + 1
         s == db_file.storage
 
         block_version == [
@@ -158,18 +158,26 @@ WriteNewBlock(v) ==
             value |-> v,
             status |-> "Writing"
         ]
+
+        \* delete all previous versions
         block == MapPut(<<>>, last_version', block_version)
+
+        clear_truncating ==
+            b = Len(file_blocks)
     IN
     /\ allowAction
     /\ db_file # nil
-    /\ Len(file_blocks) < max_num_blocks
+    /\ b <= max_num_blocks
 
     /\ last_version' = last_version + 1
     /\ db_file' = [db_file EXCEPT
             !.expected_size = @ + 1,
-            !.version = last_version'
+            !.version = last_version',
+            !.truncating = @ /\ ~clear_truncating
         ]
-    /\ file_blocks' = Append(file_blocks, block)
+    /\ IF b > Len(file_blocks)
+        THEN file_blocks' = Append(file_blocks, block)
+        ELSE file_blocks' = [file_blocks EXCEPT ![b] = block]
 
     /\ UNCHANGED storage_vars
 
@@ -530,6 +538,7 @@ VersionValueMatchWhenReady ==
             bv == <<b, min_v>>
 
             pre_cond ==
+                /\ b <= db_file.expected_size
                 /\ Cardinality(version_set) = 1
                 /\ block.status = "Ready"
 
@@ -610,10 +619,10 @@ storageReadyVersionAlwaysIncStep ==
                 same ==
                     old_version = new_version
             IN
-            /\ old_len <= new_len
-            /\ \/ case1
-               \/ case2
-               \/ same
+            old_len <= new_len =>
+                \/ case1
+                \/ case2
+                \/ same
 
 StorageReadyVersionAlwaysInc ==
     [][storageReadyVersionAlwaysIncStep]_vars
