@@ -254,22 +254,35 @@ getReadyVersion(input_block) ==
 
 ---------------------------------------------------------------------------
 
-updateStorageFile(s) ==
+getStorageTruncating(input_blocks, new_size) ==
     LET
         old_size ==
-            IF storage_blocks[s] = <<>>
+            IF input_blocks = <<>>
                 THEN 0
-                ELSE Max(DOMAIN storage_blocks[s])
+                ELSE Max(DOMAIN input_blocks)
+    IN
+        new_size < old_size
 
+---------------------------------------------------------------------------
+
+updateStorageFile(s) ==
+    LET
         new_size == db_file.expected_size
 
         file_info == [
             version |-> db_file.version,
             size |-> new_size,
-            truncating |-> new_size < old_size
+            truncating |-> getStorageTruncating(storage_blocks[s], new_size)
         ]
+
+        allow_update ==
+            storage_file[s] # nil =>
+                storage_file[s].version < db_file.version
     IN
-    /\ storage_file' = [storage_file EXCEPT ![s] = file_info]
+    IF allow_update THEN
+        storage_file' = [storage_file EXCEPT ![s] = file_info]
+    ELSE
+        UNCHANGED storage_file
 
 updateStorageReadyVersion(s, b, new_version) ==
     LET
@@ -340,6 +353,30 @@ StorageSyncInfo(s) ==
     /\ UNCHANGED num_action
     /\ UNCHANGED file_blocks
     /\ UNCHANGED last_version
+
+---------------------------------------------------------------------------
+
+StorageDeleteBlock(s) ==
+    LET
+        b == Max(DOMAIN storage_blocks[s])
+
+        new_truncating ==
+            getStorageTruncating(storage_blocks'[s], storage_file[s].size)
+    IN
+    /\ storage_file[s] # nil
+    /\ storage_file[s].truncating
+
+    /\ storage_blocks' = [storage_blocks EXCEPT
+            ![s] = MapDeleteFn(@, LAMBDA k: k = b)
+        ]
+    /\ storage_versions' = [storage_versions EXCEPT
+            ![s] = MapDeleteFn(@, LAMBDA k: k[1] = b)
+        ]
+    /\ storage_file' = [storage_file EXCEPT
+            ![s].truncating = new_truncating
+        ]
+
+    /\ UNCHANGED core_vars
 
 ---------------------------------------------------------------------------
 
@@ -425,6 +462,7 @@ Next ==
         \/ CreateFile(s)
         \/ StorageWriteBlock(s)
         \/ StorageSyncInfo(s)
+        \/ StorageDeleteBlock(s)
         \/ FinishWrite(s)
     \/ \E v \in Value:
         \/ WriteNewBlock(v)
@@ -592,7 +630,7 @@ storageFileVersionAlwaysIncStep ==
             case2 ==
                 /\ storage_file[s] # nil
                 /\ storage_file'[s] # nil
-                /\ storage_file'[s].version > storage_file[s].version
+                /\ storage_file'[s].version >= storage_file[s].version
 
             same ==
                 storage_file'[s] = storage_file[s]
