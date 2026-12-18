@@ -82,7 +82,8 @@ FileInfo == [
     expected_size: Nat,
     version: Version,
     storage: Storage,
-    truncating: BOOLEAN
+    truncating: BOOLEAN,
+    syncing: SUBSET Storage
 ]
 
 BlockVersion == [
@@ -95,7 +96,8 @@ BlockVersionNum == Nat \X Version
 
 StorageFile == [
     version: Version,
-    size: Nat
+    size: Nat,
+    truncating: BOOLEAN
 ]
 
 ---------------------------------------------------------------------------
@@ -132,7 +134,8 @@ CreateFile(s) ==
             written_size |-> 0,
             storage |-> s,
             version |-> 10,
-            truncating |-> FALSE
+            truncating |-> FALSE,
+            syncing |-> {}
         ]
     IN
     /\ db_file = nil
@@ -206,7 +209,8 @@ doTruncateFile(new_size) ==
     /\ db_file' = [db_file EXCEPT
             !.expected_size = new_size,
             !.version = last_version',
-            !.truncating = TRUE
+            !.truncating = TRUE,
+            !.syncing = @ \union {db_file.storage}
         ]
 
 TruncateFile ==
@@ -250,21 +254,50 @@ getReadyVersion(input_block) ==
 
 ---------------------------------------------------------------------------
 
+updateStorageFile(s) ==
+    LET
+        old_size ==
+            IF storage_blocks[s] = <<>>
+                THEN 0
+                ELSE Max(DOMAIN storage_blocks[s])
+
+        new_size == db_file.expected_size
+
+        file_info == [
+            version |-> db_file.version,
+            size |-> new_size,
+            truncating |-> new_size < old_size
+        ]
+    IN
+    /\ storage_file' = [storage_file EXCEPT ![s] = file_info]
+
+updateStorageReadyVersion(s, b, new_version) ==
+    LET
+        old_version ==
+            IF b \in DOMAIN storage_blocks[s]
+                THEN storage_blocks[s][b]
+                ELSE nil
+
+        do_update ==
+            storage_blocks' = [storage_blocks EXCEPT
+                ![s] = MapPut(@, b, new_version)
+            ]
+    IN
+    IF old_version = nil THEN
+        do_update
+    ELSE IF new_version = nil THEN
+        UNCHANGED storage_blocks
+    ELSE
+        do_update
+
+---------------------------------------------------------------------------
+
 doStorageWriteBlock(s, b, v) ==
     LET
         bv == <<b, v>>
 
         block == file_blocks[b][v]
         val == block.value
-
-        disabled_cond ==
-            /\ storage_file[s] # nil
-            /\ bv \in DOMAIN storage_versions[s]
-
-        file_info == [
-            version |-> db_file.version,
-            size |-> db_file.expected_size
-        ]
 
         ready_version == getReadyVersion(file_blocks[b])
 
@@ -277,11 +310,12 @@ doStorageWriteBlock(s, b, v) ==
             ELSE
                 MapDeleteFn(updated, LAMBDA k: k[1] = b /\ k[2] < ready_version)
     IN
-    /\ ~disabled_cond
+    /\ bv \notin DOMAIN storage_versions[s]
+    /\ b <= db_file.expected_size
     /\ block.storage = s
 
-    /\ storage_file' = [storage_file EXCEPT ![s] = file_info]
-    /\ storage_blocks' = [storage_blocks EXCEPT ![s] = MapPut(@, b, ready_version)]
+    /\ updateStorageFile(s)
+    /\ updateStorageReadyVersion(s, b, ready_version)
     /\ storage_versions' = [storage_versions EXCEPT ![s] = update_versions(@)]
 
     /\ UNCHANGED core_vars
@@ -291,6 +325,21 @@ StorageWriteBlock(s) ==
     /\ \E b \in DOMAIN file_blocks:
         \E v \in DOMAIN file_blocks[b]:
             doStorageWriteBlock(s, b, v)
+
+---------------------------------------------------------------------------
+
+StorageSyncInfo(s) ==
+    /\ db_file # nil
+    /\ s \in db_file.syncing
+
+    /\ db_file' = [db_file EXCEPT !.syncing = @ \ {s}]
+    /\ updateStorageFile(s)
+
+    /\ UNCHANGED storage_blocks
+    /\ UNCHANGED storage_versions
+    /\ UNCHANGED num_action
+    /\ UNCHANGED file_blocks
+    /\ UNCHANGED last_version
 
 ---------------------------------------------------------------------------
 
@@ -349,7 +398,9 @@ FinishWrite(s) ==
 TerminateCond ==
     /\ db_file # nil
     /\ ~db_file.truncating
+    /\ db_file.syncing = {}
     /\ db_file.expected_size = db_file.written_size
+
     /\ \A b \in DOMAIN file_blocks:
         LET
             version_set == DOMAIN file_blocks[b]
@@ -357,6 +408,7 @@ TerminateCond ==
         IN
         /\ Cardinality(version_set) = 1
         /\ file_blocks[b][min_v].status = "Ready"
+
     /\ MapDomainSize(storage_blocks[db_file.storage]) = db_file.expected_size
     /\ \A s \in Storage:
         s # db_file.storage =>
@@ -372,6 +424,7 @@ Next ==
     \/ \E s \in Storage:
         \/ CreateFile(s)
         \/ StorageWriteBlock(s)
+        \/ StorageSyncInfo(s)
         \/ FinishWrite(s)
     \/ \E v \in Value:
         \/ WriteNewBlock(v)
@@ -513,6 +566,7 @@ storageReadyVersionAlwaysIncStep ==
 
                 case2 ==
                     /\ old_version # nil
+                    /\ new_version # nil
                     /\ new_version > old_version
 
                 same ==
@@ -520,8 +574,8 @@ storageReadyVersionAlwaysIncStep ==
             IN
             /\ old_len <= new_len
             /\ \/ case1
-                \/ case2
-                \/ same
+               \/ case2
+               \/ same
 
 StorageReadyVersionAlwaysInc ==
     [][storageReadyVersionAlwaysIncStep]_vars
@@ -549,6 +603,21 @@ storageFileVersionAlwaysIncStep ==
 
 StorageFileVersionAlwaysInc ==
     [][storageFileVersionAlwaysIncStep]_vars
+
+-------------------
+
+StorageTruncatingInv ==
+    \A s \in Storage:
+        LET
+            curr_size ==
+                IF storage_blocks[s] = <<>>
+                    THEN 0
+                    ELSE Max(DOMAIN storage_blocks[s])
+
+            cond == storage_file[s].size >= curr_size
+        IN
+        storage_file[s] # nil =>
+            ~storage_file[s].truncating <=> cond
 
 -------------------
 
