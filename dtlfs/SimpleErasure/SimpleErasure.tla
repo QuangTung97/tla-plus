@@ -58,6 +58,17 @@ MapPut(f, k, v) ==
     IN
     [x \in new_domain |-> set_fn(x)]
 
+-------------------
+
+MapDeleteFn(m, delete_fn(_)) ==
+    LET
+        new_domain == {x \in DOMAIN m: ~delete_fn(x)}
+    IN
+    [x \in new_domain |-> m[x]]
+
+ASSUME MapDeleteFn(<<11, 12, 13>>, LAMBDA k: k = 3) = <<11, 12>>
+ASSUME MapDeleteFn(<<11, 12, 13>>, LAMBDA k: k < 3) = (3 :> 13)
+
 ---------------------------------------------------------------------------
 
 Version == 10..19
@@ -236,15 +247,45 @@ StorageWriteBlock(s) ==
 
 ---------------------------------------------------------------------------
 
+blockIsReady(block) ==
+    LET
+        version_set == DOMAIN block
+        min_v == Min(version_set)
+    IN
+        block[min_v].status = "Ready"
+
+RECURSIVE computeWrittenSize(_)
+
+computeWrittenSize(input_blocks) ==
+    LET
+        block == input_blocks[1]
+    IN
+    IF Len(input_blocks) = 0 THEN
+        0
+    ELSE IF blockIsReady(block) THEN
+        1 + computeWrittenSize(Tail(input_blocks))
+    ELSE
+        0
+
+---------------------------------------------------------------------------
+
 doFinishWrite(s, b, v) ==
     LET
         bv == <<b, v>>
+
+        updated_status ==
+            [file_blocks EXCEPT ![b][v].status = "Ready"]
+
+        delete_smaller ==
+            [updated_status EXCEPT ![b] = MapDeleteFn(@, LAMBDA k: k < v)]
     IN
     /\ file_blocks[b][v].status = "Writing"
     /\ bv \in DOMAIN storage_versions[s]
 
-    /\ file_blocks' = [file_blocks EXCEPT ![b][v].status = "Ready"]
-    /\ db_file' = [db_file EXCEPT !.written_size = @ + 1]
+    /\ file_blocks' = delete_smaller
+    /\ db_file' = [db_file EXCEPT
+            !.written_size = computeWrittenSize(file_blocks')
+        ]
 
     /\ UNCHANGED last_version
     /\ UNCHANGED storage_vars
@@ -313,7 +354,16 @@ FileExpectedSizeInv ==
 
 -------------------
 
-\* TODO check block versions at most one Ready version, and is the smallest
+FileBlocksInv ==
+    \A b \in DOMAIN file_blocks:
+        LET
+            block == file_blocks[b]
+            version_set == DOMAIN block
+            min_v == Min(version_set)
+        IN
+        \A v \in version_set:
+            v # min_v => block[v].status = "Writing"
+
 
 -------------------
 
