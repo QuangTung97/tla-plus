@@ -220,6 +220,23 @@ TruncateFile ==
     /\ UNCHANGED num_action
     /\ UNCHANGED storage_vars
 
+---------------------------------------------------------------------------
+
+DeleteBlock ==
+    LET
+        new_size == Len(file_blocks) - 1
+    IN
+    /\ db_file # nil
+    /\ db_file.truncating
+
+    /\ file_blocks' = SubSeq(file_blocks, 1, new_size)
+    /\ IF new_size = db_file.expected_size
+        THEN db_file' = [db_file EXCEPT !.truncating = FALSE]
+        ELSE UNCHANGED db_file
+
+    /\ UNCHANGED last_version
+    /\ UNCHANGED num_action
+    /\ UNCHANGED storage_vars
 
 ---------------------------------------------------------------------------
 
@@ -360,6 +377,7 @@ Next ==
         \/ WriteNewBlock(v)
         \/ UpdateBlock(v)
     \/ TruncateFile
+    \/ DeleteBlock
     \/ Terminated
 
 Spec == Init /\ [][Next]_vars
@@ -480,34 +498,57 @@ storageReadyVersionAlwaysIncStep ==
             old_len == MapDomainSize(storage_blocks[s])
             new_len == MapDomainSize(storage_blocks'[s])
         IN
-        StorageWriteBlock(s) =>
-            \A b \in DOMAIN storage_blocks'[s]:
-                LET
-                    old_version ==
-                        IF b \in DOMAIN storage_blocks[s]
-                            THEN storage_blocks[s][b]
-                            ELSE nil
+        \A b \in DOMAIN storage_blocks'[s]:
+            LET
+                old_version ==
+                    IF b \in DOMAIN storage_blocks[s]
+                        THEN storage_blocks[s][b]
+                        ELSE nil
 
-                    new_version == storage_blocks'[s][b]
+                new_version == storage_blocks'[s][b]
 
-                    case1 ==
-                        /\ old_version = nil
-                        /\ new_version # nil
+                case1 ==
+                    /\ old_version = nil
+                    /\ new_version # nil
 
-                    case2 ==
-                        /\ old_version # nil
-                        /\ new_version > old_version
+                case2 ==
+                    /\ old_version # nil
+                    /\ new_version > old_version
 
-                    same ==
-                        old_version = new_version
-                IN
-                /\ old_len <= new_len
-                /\ \/ case1
-                   \/ case2
-                   \/ same
+                same ==
+                    old_version = new_version
+            IN
+            /\ old_len <= new_len
+            /\ \/ case1
+                \/ case2
+                \/ same
 
 StorageReadyVersionAlwaysInc ==
     [][storageReadyVersionAlwaysIncStep]_vars
+
+-------------------
+
+storageFileVersionAlwaysIncStep ==
+    \A s \in Storage:
+        LET
+            case1 ==
+                /\ storage_file[s] = nil
+                /\ storage_file'[s] # nil
+
+            case2 ==
+                /\ storage_file[s] # nil
+                /\ storage_file'[s] # nil
+                /\ storage_file'[s].version > storage_file[s].version
+
+            same ==
+                storage_file'[s] = storage_file[s]
+        IN
+        \/ case1
+        \/ case2
+        \/ same
+
+StorageFileVersionAlwaysInc ==
+    [][storageFileVersionAlwaysIncStep]_vars
 
 -------------------
 
