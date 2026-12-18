@@ -159,7 +159,7 @@ WriteNewBlock(v) ==
             status |-> "Writing"
         ]
 
-        \* delete all previous versions
+        \* delete all previous versions (MUST BE CAREFUL HERE)
         block == MapPut(<<>>, last_version', block_version)
 
         clear_truncating ==
@@ -216,6 +216,7 @@ UpdateBlock(val) ==
 doTruncateFile(new_size) ==
     /\ db_file' = [db_file EXCEPT
             !.expected_size = new_size,
+            !.written_size = Min({@, new_size}),
             !.version = last_version',
             !.truncating = TRUE,
             !.syncing = @ \union {db_file.storage}
@@ -419,13 +420,20 @@ doFinishWrite(s, b, v) ==
 
         delete_smaller ==
             [updated_status EXCEPT ![b] = MapDeleteFn(@, LAMBDA k: k < v)]
+
+        new_written_size ==
+            Min({
+                computeWrittenSize(file_blocks'),
+                db_file.expected_size
+            })
     IN
+    /\ b <= db_file.expected_size
     /\ file_blocks[b][v].status = "Writing"
     /\ bv \in DOMAIN storage_versions[s]
 
     /\ file_blocks' = delete_smaller
     /\ db_file' = [db_file EXCEPT
-            !.written_size = computeWrittenSize(file_blocks')
+            !.written_size = new_written_size
         ]
 
     /\ UNCHANGED last_version
@@ -509,7 +517,9 @@ StorageVersionsTypeOK ==
 
 FileExpectedSizeInv ==
     db_file # nil =>
-        ~db_file.truncating <=> db_file.expected_size = Len(file_blocks)
+        /\ ~db_file.truncating <=> db_file.expected_size = Len(file_blocks)
+        /\ db_file.expected_size <= Len(file_blocks)
+        /\ db_file.written_size <= db_file.expected_size
 
 -------------------
 
@@ -522,7 +532,6 @@ FileBlocksInv ==
         IN
         \A v \in version_set:
             v # min_v => block[v].status = "Writing"
-
 
 -------------------
 
@@ -559,7 +568,7 @@ FileWrittenSizeInv ==
 
         pre_cond ==
             /\ db_file # nil
-            /\ new_size <= Len(file_blocks)
+            /\ new_size <= db_file.expected_size
 
         cond ==
             /\ file_blocks[new_size][min_version].status = "Writing"
