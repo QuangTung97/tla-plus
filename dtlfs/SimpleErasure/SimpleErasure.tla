@@ -221,16 +221,17 @@ updateFileDeleting(input_file) ==
     LET
         old_deleting == input_file.deleting
 
-        file == [input_file EXCEPT
+        new_file == [input_file EXCEPT
+            !.syncing = @ \ old_deleting,
             !.deleting = @ \ {input_file.storage}
         ]
     IN
-    IF file.migrated_at = nil THEN
-        file
-    ELSE IF file.migrated_at < file.expected_size THEN
-        file
+    IF input_file.migrated_at = nil THEN
+        input_file
+    ELSE IF input_file.migrated_at < input_file.expected_size THEN
+        new_file
     ELSE
-        [file EXCEPT
+        [new_file EXCEPT
             !.migrated_at = nil,
             !.deleting = {},
             !.syncing = @ \union old_deleting
@@ -414,6 +415,7 @@ doStorageWriteBlock(s, b, v) ==
     /\ bv \notin DOMAIN storage_versions[s]
     /\ b <= file_info.size
     /\ block.storage = s
+    /\ db_file.storage = s
 
     /\ storage_file' = [storage_file EXCEPT ![s] = file_info]
     /\ updateStorageReadyVersion(s, b, ready_version)
