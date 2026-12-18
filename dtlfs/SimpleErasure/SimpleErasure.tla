@@ -69,6 +69,10 @@ MapDeleteFn(m, delete_fn(_)) ==
 ASSUME MapDeleteFn(<<11, 12, 13>>, LAMBDA k: k = 3) = <<11, 12>>
 ASSUME MapDeleteFn(<<11, 12, 13>>, LAMBDA k: k < 3) = (3 :> 13)
 
+-------------------
+
+MapDomainSize(m) == Cardinality(DOMAIN m)
+
 ---------------------------------------------------------------------------
 
 Version == 10..19
@@ -91,10 +95,6 @@ BlockVersionNum == Nat \X Version
 StorageFile == [
     version: Version,
     size: Nat
-]
-
-StorageBlock == [
-    ready_version: Null(Version)
 ]
 
 ---------------------------------------------------------------------------
@@ -226,16 +226,23 @@ doStorageWriteBlock(s, b, v) ==
             size |-> db_file.expected_size
         ]
 
-        block_info == [
-            ready_version |-> getReadyVersion(file_blocks[b])
-        ]
+        ready_version == getReadyVersion(file_blocks[b])
+
+        update_versions(old) ==
+            LET
+                updated == MapPut(old, bv, val)
+            IN
+            IF ready_version = nil THEN
+                updated
+            ELSE
+                MapDeleteFn(updated, LAMBDA k: k[1] = b /\ k[2] < ready_version)
     IN
     /\ ~disabled_cond
     /\ block.storage = s
 
     /\ storage_file' = [storage_file EXCEPT ![s] = file_info]
-    /\ storage_blocks' = [storage_blocks EXCEPT ![s] = MapPut(@, b, block_info)]
-    /\ storage_versions' = [storage_versions EXCEPT ![s] = MapPut(@, bv, val)]
+    /\ storage_blocks' = [storage_blocks EXCEPT ![s] = MapPut(@, b, ready_version)]
+    /\ storage_versions' = [storage_versions EXCEPT ![s] = update_versions(@)]
 
     /\ UNCHANGED core_vars
 
@@ -328,7 +335,13 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
+FairSpec == Spec /\ WF_vars(Next)
+
 ---------------------------------------------------------------------------
+
+AlwaysTerminated == []<>TerminateCond
+
+-------------------
 
 FileBlocksTypeOK ==
     \A b \in DOMAIN file_blocks:
@@ -338,7 +351,7 @@ FileBlocksTypeOK ==
 
 StorageBlocksTypeOK ==
     /\ DOMAIN storage_blocks = Storage
-    /\ \A s \in Storage: IsMapOf(storage_blocks[s], Nat, StorageBlock)
+    /\ \A s \in Storage: IsMapOf(storage_blocks[s], Nat, Null(Version))
 
 -------------------
 
@@ -406,5 +419,67 @@ FileWrittenSizeInv ==
     IN
         pre_cond => cond
 
+-------------------
+
+getAllBlocksOf(versions) ==
+    {bv[1]: bv \in DOMAIN versions}
+
+StorageBlocksMatchStorageVersions ==
+    \A s \in Storage:
+        (DOMAIN storage_blocks[s]) = getAllBlocksOf(storage_versions[s])
+
+-------------------
+
+StorageVersionMustNotSmallerThanReadyVersion ==
+    \A s \in Storage:
+        \A b \in DOMAIN storage_blocks[s]:
+            LET
+                ready_version == storage_blocks[s][b]
+
+                cond ==
+                    \A bv \in DOMAIN storage_versions[s]:
+                        bv[1] = b =>
+                            bv[2] >= ready_version
+            IN
+            ready_version # nil => cond
+
+-------------------
+
+storageReadyVersionAlwaysIncStep ==
+    \A s \in Storage:
+        LET
+            old_len == MapDomainSize(storage_blocks[s])
+            new_len == MapDomainSize(storage_blocks'[s])
+        IN
+        StorageWriteBlock(s) =>
+            \A b \in DOMAIN storage_blocks'[s]:
+                LET
+                    old_version ==
+                        IF b \in DOMAIN storage_blocks[s]
+                            THEN storage_blocks[s][b]
+                            ELSE nil
+
+                    new_version == storage_blocks'[s][b]
+
+                    case1 ==
+                        /\ old_version = nil
+                        /\ new_version # nil
+
+                    case2 ==
+                        /\ old_version # nil
+                        /\ new_version > old_version
+
+                    same ==
+                        old_version = new_version
+                IN
+                /\ old_len <= new_len
+                /\ \/ case1
+                   \/ case2
+                   \/ same
+
+StorageReadyVersionAlwaysInc ==
+    [][storageReadyVersionAlwaysIncStep]_vars
+
+-------------------
 
 ====
