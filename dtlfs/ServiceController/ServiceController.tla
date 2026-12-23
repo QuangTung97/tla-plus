@@ -1,0 +1,296 @@
+---- MODULE ServiceController ----
+EXTENDS TLC, Naturals, FiniteSets, Sequences
+
+CONSTANTS Node, Key, max_num_action, nil
+
+VARIABLES
+    pc, state_map, active_keys, num_action,
+    local_key, num_open_conn,
+    background_pc, background_key
+
+local_vars == <<
+    pc, local_key
+>>
+
+background_vars == <<
+    background_pc, background_key
+>>
+
+vars == <<
+    state_map, active_keys, num_action, num_open_conn,
+    local_vars,
+    background_vars
+>>
+
+
+------------------------------------------------------------------------------
+
+Null(S) == S \union {nil}
+
+------------------------------------------------------------------------------
+
+PC == {
+    "Init", "LockToSetup", "SetupKey",
+    "UseKey", "DecRef"
+}
+
+State == [
+    locked: 0..1,
+    status: {"Pending", "OK"},
+    refcount: Nat
+]
+
+------------------------------------------------------------------------------
+
+TypeOK ==
+    /\ pc \in [Node -> PC]
+    /\ state_map \in [Key -> Null(State)]
+    /\ active_keys \subseteq Key
+
+    /\ num_action \in 0..max_num_action
+    /\ local_key \in [Node -> Null(Key)]
+    /\ num_open_conn \in Nat
+
+    /\ background_pc \in {"Init", "CloseAndDelete"}
+    /\ background_key \in Null(Key)
+
+Init ==
+    /\ pc = [n \in Node |-> "Init"]
+    /\ state_map = [k \in Key |-> nil]
+    /\ active_keys = {}
+
+    /\ num_action = 0
+    /\ local_key = [n \in Node |-> nil]
+    /\ num_open_conn = 0
+
+    /\ background_pc = "Init"
+    /\ background_key = nil
+
+------------------------------------------------------------------------------
+
+allowAction ==
+    /\ num_action < max_num_action
+    /\ num_action' = num_action + 1
+
+goto(n, l) ==
+    pc' = [pc EXCEPT ![n] = l]
+
+------------------------------------------------------------------------------
+
+GetKey(n, k) ==
+    LET
+        state == [
+            locked |-> 0,
+            status |-> "Pending",
+            refcount |-> 2
+        ]
+
+        on_new_state ==
+            /\ state_map' = [state_map EXCEPT ![k] = state]
+            /\ active_keys' = active_keys \union {k}
+
+        on_inc ==
+            /\ state_map' = [state_map EXCEPT ![k].refcount = @ + 1]
+            /\ UNCHANGED active_keys
+    IN
+    /\ allowAction
+    /\ pc[n] = "Init"
+
+    /\ goto(n, "LockToSetup")
+    /\ IF state_map[k] = nil
+        THEN on_new_state
+        ELSE on_inc
+    /\ local_key' = [local_key EXCEPT ![n] = k]
+
+    /\ UNCHANGED num_open_conn
+    /\ UNCHANGED background_vars
+
+------------------------------------------------------------------------------
+
+LockToSetup(n) ==
+    LET
+        k == local_key[n]
+    IN
+    /\ pc[n] = "LockToSetup"
+    /\ state_map[k].locked = 0
+
+    /\ state_map' = [state_map EXCEPT ![k].locked = @ + 1]
+    /\ goto(n, "SetupKey")
+
+    /\ UNCHANGED local_key
+    /\ UNCHANGED num_action
+    /\ UNCHANGED num_open_conn
+    /\ UNCHANGED active_keys
+    /\ UNCHANGED background_vars
+
+------------------------------------------------------------------------------
+
+SetupKey(n) ==
+    LET
+        k == local_key[n]
+
+        on_normal ==
+            /\ num_open_conn' = num_open_conn + 1
+            /\ state_map' = [state_map EXCEPT
+                    ![k].locked = @ - 1,
+                    ![k].status = "OK"
+                ]
+
+        on_already_ready ==
+            /\ state_map' = [state_map EXCEPT ![k].locked = @ - 1]
+            /\ UNCHANGED num_open_conn
+    IN
+    /\ pc[n] = "SetupKey"
+
+    /\ IF state_map[k].status = "OK"
+        THEN on_already_ready
+        ELSE on_normal
+
+    /\ goto(n, "UseKey")
+
+    /\ UNCHANGED active_keys
+    /\ UNCHANGED local_key
+    /\ UNCHANGED num_action
+    /\ UNCHANGED background_vars
+
+------------------------------------------------------------------------------
+
+UseKey(n) ==
+    /\ pc[n] = "UseKey"
+    /\ goto(n, "DecRef")
+
+    /\ UNCHANGED active_keys
+    /\ UNCHANGED state_map
+    /\ UNCHANGED num_open_conn
+    /\ UNCHANGED local_key
+    /\ UNCHANGED num_action
+    /\ UNCHANGED background_vars
+
+------------------------------------------------------------------------------
+
+DecRef(n) ==
+    LET
+        k == local_key[n]
+    IN
+    /\ pc[n] = "DecRef"
+
+    /\ state_map' = [state_map EXCEPT ![k].refcount = @ - 1]
+    /\ goto(n, "Init")
+    /\ local_key' = [local_key EXCEPT ![n] = nil]
+
+    /\ UNCHANGED num_open_conn
+    /\ UNCHANGED active_keys
+    /\ UNCHANGED num_action
+    /\ UNCHANGED background_vars
+
+------------------------------------------------------------------------------
+
+DeleteKey(k) ==
+    /\ background_pc = "Init"
+    /\ allowAction
+    /\ state_map[k] # nil
+    /\ state_map[k].refcount = 1
+
+    /\ state_map' = [state_map EXCEPT
+            ![k].status = "Pending",
+            ![k].locked = @ + 1,
+            ![k].refcount = @ + 1
+        ]
+    /\ background_pc' = "CloseAndDelete"
+    /\ background_key' = k
+
+    /\ UNCHANGED active_keys
+    /\ UNCHANGED num_open_conn
+    /\ UNCHANGED local_vars
+
+------------------------------------------------------------------------------
+
+CloseAndDelete ==
+    LET
+        k == background_key
+
+        on_normal ==
+            /\ state_map' = [state_map EXCEPT ![k] = nil]
+            /\ active_keys' = active_keys \ {k}
+
+        on_keep_state ==
+            /\ state_map' = [state_map EXCEPT
+                        ![k].refcount = @ - 1,
+                        ![k].locked = @ - 1
+                    ]
+            /\ UNCHANGED active_keys
+    IN
+    /\ background_pc = "CloseAndDelete"
+
+    /\ background_pc' = "Init"
+    /\ num_open_conn' = num_open_conn - 1
+
+    /\ IF state_map[k].refcount = 2
+        THEN on_normal
+        ELSE on_keep_state
+
+    /\ background_key' = nil
+
+    /\ UNCHANGED num_action
+    /\ UNCHANGED local_vars
+
+------------------------------------------------------------------------------
+
+TerminateCond ==
+    /\ num_action = max_num_action
+    /\ num_open_conn = Cardinality(active_keys)
+    /\ \A n \in Node:
+        /\ pc[n] = "Init"
+    /\ \A k \in Key:
+        state_map[k] # nil =>
+            /\ state_map[k].refcount = 1
+            /\ state_map[k].status = "OK"
+            /\ state_map[k].locked = 0
+
+Terminated ==
+    /\ TerminateCond
+    /\ UNCHANGED vars
+
+------------------------------------------------------------------------------
+
+Next ==
+    \/ \E n \in Node, k \in Key:
+        \/ GetKey(n, k)
+    \/ \E n \in Node:
+        \/ LockToSetup(n)
+        \/ SetupKey(n)
+        \/ UseKey(n)
+        \/ DecRef(n)
+    \/ \E k \in Key:
+        \/ DeleteKey(k)
+    \/ CloseAndDelete
+    \/ Terminated
+
+Spec == Init /\ [][Next]_vars
+
+------------------------------------------------------------------------------
+
+ActiveKeysMatchState ==
+    LET
+        set == {k \in Key: state_map[k] # nil}
+    IN
+        set = active_keys
+
+-----------------
+
+UseKeyInv ==
+    \A n \in Node:
+        pc[n] = "UseKey" => state_map[local_key[n]].status = "OK"
+
+-----------------
+
+StateIsNotLockedWhenRefcountOne ==
+    \A k \in Key:
+        LET
+            pre_cond ==
+                /\ state_map[k] # nil
+                /\ state_map[k].refcount = 1
+        IN
+        pre_cond => state_map[k].locked = 0
+
+====
