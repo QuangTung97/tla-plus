@@ -150,7 +150,8 @@ GetKey(n, k) ==
 
     /\ UNCHANGED num_open_conn
     /\ UNCHANGED background_vars
-    /\ UNCHANGED <<wait_sema, global_sema>>
+
+    /\ updateWaitSema
 
 ------------------------------------------------------------------------------
 
