@@ -94,6 +94,25 @@ checkCanDeleteKey(input_state) ==
     /\ input_state.refcount = 1
     /\ input_state.can_delete
 
+waitSemaBeNil ==
+    /\ Cardinality(active_keys) >= limit_num_state
+    /\ num_can_delete > 0
+
+waitSemaBeNilNextState ==
+    /\ Cardinality(active_keys') >= limit_num_state
+    /\ num_can_delete' > 0
+
+updateWaitSema ==
+    IF wait_sema = nil THEN
+        /\ UNCHANGED wait_sema
+        /\ UNCHANGED global_sema
+    ELSE IF waitSemaBeNilNextState THEN
+        /\ wait_sema' = nil
+        /\ global_sema' = [global_sema EXCEPT ![wait_sema] = @ + 1]
+    ELSE
+        /\ UNCHANGED wait_sema
+        /\ UNCHANGED global_sema
+
 ------------------------------------------------------------------------------
 
 GetKey(n, k) ==
@@ -108,6 +127,7 @@ GetKey(n, k) ==
         on_new_state ==
             /\ state_map' = [state_map EXCEPT ![k] = state]
             /\ active_keys' = active_keys \union {k}
+            /\ goto(n, "LockToSetup")
             /\ UNCHANGED num_can_delete
 
         on_inc ==
@@ -115,14 +135,14 @@ GetKey(n, k) ==
             /\ IF checkCanDeleteKey(state_map[k])
                 THEN num_can_delete' = num_can_delete - 1
                 ELSE UNCHANGED num_can_delete
+            /\ IF state_map[k].status = "Pending"
+                THEN goto(n, "LockToSetup")
+                ELSE goto(n, "UseKey")
             /\ UNCHANGED active_keys
-
-        \* TODO go to UseKey directly
     IN
     /\ allowAction
     /\ pc[n] = "Init"
 
-    /\ goto(n, "LockToSetup")
     /\ IF state_map[k] = nil
         THEN on_new_state
         ELSE on_inc
@@ -221,7 +241,8 @@ DecRef(n) ==
     /\ UNCHANGED active_keys
     /\ UNCHANGED num_action
     /\ UNCHANGED background_vars
-    /\ UNCHANGED <<wait_sema, global_sema>>
+
+    /\ updateWaitSema
 
 ------------------------------------------------------------------------------
 
@@ -306,24 +327,31 @@ UpdateCanDelete(k) ==
         ELSE on_change_can_delete
 
     /\ UNCHANGED num_open_conn
-    /\ UNCHANGED wait_sema
-    /\ UNCHANGED global_sema
     /\ UNCHANGED local_vars
     /\ UNCHANGED active_keys
     /\ UNCHANGED background_vars
 
-------------------------------------------------------------------------------
+    /\ updateWaitSema
 
-\* TODO update can delete
+------------------------------------------------------------------------------
 
 AddWaitSema ==
     LET
         addr == Len(global_sema')
     IN
     /\ wait_sema = nil
+    /\ allowAction
+    /\ ~waitSemaBeNil
 
     /\ global_sema' = Append(global_sema, 0)
     /\ wait_sema' = addr
+
+    /\ UNCHANGED num_can_delete
+    /\ UNCHANGED num_open_conn
+    /\ UNCHANGED state_map
+    /\ UNCHANGED active_keys
+    /\ UNCHANGED local_vars
+    /\ UNCHANGED background_vars
 
 ------------------------------------------------------------------------------
 
@@ -357,6 +385,7 @@ Next ==
         \/ DeleteKey(k)
         \/ UpdateCanDelete(k)
     \/ CloseAndDelete
+    \/ AddWaitSema
     \/ Terminated
 
 Spec == Init /\ [][Next]_vars
@@ -388,5 +417,10 @@ NumCanDeleteInv ==
         set == {k \in Key: canDeleteKey(k)}
     IN
         num_can_delete = Cardinality(set)
+
+-----------------
+
+WaitSemaInv ==
+    waitSemaBeNil => wait_sema = nil
 
 ====
