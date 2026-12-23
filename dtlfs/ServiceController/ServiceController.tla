@@ -1,11 +1,12 @@
 ---- MODULE ServiceController ----
 EXTENDS TLC, Naturals, FiniteSets, Sequences
 
-CONSTANTS Node, Key, max_num_action, nil
+CONSTANTS Node, Key, max_num_action, limit_num_state, nil
 
 VARIABLES
     pc, state_map, active_keys, num_action,
-    local_key, num_open_conn,
+    local_key, num_open_conn, num_can_delete,
+    wait_sema, global_sema,
     background_pc, background_key
 
 local_vars == <<
@@ -17,7 +18,9 @@ background_vars == <<
 >>
 
 vars == <<
-    state_map, active_keys, num_action, num_open_conn,
+    state_map, active_keys, num_action,
+    num_open_conn, num_can_delete,
+    wait_sema, global_sema,
     local_vars,
     background_vars
 >>
@@ -37,8 +40,11 @@ PC == {
 State == [
     locked: 0..1,
     status: {"Pending", "OK"},
-    refcount: Nat
+    refcount: Nat,
+    can_delete: BOOLEAN
 ]
+
+SemaAddr == DOMAIN global_sema
 
 ------------------------------------------------------------------------------
 
@@ -50,6 +56,10 @@ TypeOK ==
     /\ num_action \in 0..max_num_action
     /\ local_key \in [Node -> Null(Key)]
     /\ num_open_conn \in Nat
+    /\ num_can_delete \in Nat
+
+    /\ wait_sema \in Null(SemaAddr)
+    /\ global_sema \in Seq(0..1)
 
     /\ background_pc \in {"Init", "CloseAndDelete"}
     /\ background_key \in Null(Key)
@@ -62,6 +72,10 @@ Init ==
     /\ num_action = 0
     /\ local_key = [n \in Node |-> nil]
     /\ num_open_conn = 0
+    /\ num_can_delete = 0
+
+    /\ wait_sema = nil
+    /\ global_sema = <<>>
 
     /\ background_pc = "Init"
     /\ background_key = nil
@@ -75,6 +89,11 @@ allowAction ==
 goto(n, l) ==
     pc' = [pc EXCEPT ![n] = l]
 
+checkCanDeleteKey(input_state) ==
+    /\ input_state # nil
+    /\ input_state.refcount = 1
+    /\ input_state.can_delete
+
 ------------------------------------------------------------------------------
 
 GetKey(n, k) ==
@@ -82,16 +101,23 @@ GetKey(n, k) ==
         state == [
             locked |-> 0,
             status |-> "Pending",
-            refcount |-> 2
+            refcount |-> 2,
+            can_delete |-> TRUE
         ]
 
         on_new_state ==
             /\ state_map' = [state_map EXCEPT ![k] = state]
             /\ active_keys' = active_keys \union {k}
+            /\ UNCHANGED num_can_delete
 
         on_inc ==
             /\ state_map' = [state_map EXCEPT ![k].refcount = @ + 1]
+            /\ IF checkCanDeleteKey(state_map[k])
+                THEN num_can_delete' = num_can_delete - 1
+                ELSE UNCHANGED num_can_delete
             /\ UNCHANGED active_keys
+
+        \* TODO go to UseKey directly
     IN
     /\ allowAction
     /\ pc[n] = "Init"
@@ -104,6 +130,7 @@ GetKey(n, k) ==
 
     /\ UNCHANGED num_open_conn
     /\ UNCHANGED background_vars
+    /\ UNCHANGED <<wait_sema, global_sema>>
 
 ------------------------------------------------------------------------------
 
@@ -117,13 +144,17 @@ LockToSetup(n) ==
     /\ state_map' = [state_map EXCEPT ![k].locked = @ + 1]
     /\ goto(n, "SetupKey")
 
+    /\ UNCHANGED num_can_delete
     /\ UNCHANGED local_key
     /\ UNCHANGED num_action
     /\ UNCHANGED num_open_conn
     /\ UNCHANGED active_keys
     /\ UNCHANGED background_vars
+    /\ UNCHANGED <<wait_sema, global_sema>>
 
 ------------------------------------------------------------------------------
+
+\* TODO add setup failed
 
 SetupKey(n) ==
     LET
@@ -148,10 +179,12 @@ SetupKey(n) ==
 
     /\ goto(n, "UseKey")
 
+    /\ UNCHANGED num_can_delete
     /\ UNCHANGED active_keys
     /\ UNCHANGED local_key
     /\ UNCHANGED num_action
     /\ UNCHANGED background_vars
+    /\ UNCHANGED <<wait_sema, global_sema>>
 
 ------------------------------------------------------------------------------
 
@@ -159,12 +192,14 @@ UseKey(n) ==
     /\ pc[n] = "UseKey"
     /\ goto(n, "DecRef")
 
+    /\ UNCHANGED num_can_delete
     /\ UNCHANGED active_keys
     /\ UNCHANGED state_map
     /\ UNCHANGED num_open_conn
     /\ UNCHANGED local_key
     /\ UNCHANGED num_action
     /\ UNCHANGED background_vars
+    /\ UNCHANGED <<wait_sema, global_sema>>
 
 ------------------------------------------------------------------------------
 
@@ -178,18 +213,25 @@ DecRef(n) ==
     /\ goto(n, "Init")
     /\ local_key' = [local_key EXCEPT ![n] = nil]
 
+    /\ IF checkCanDeleteKey(state_map'[k])
+        THEN num_can_delete' = num_can_delete + 1
+        ELSE UNCHANGED num_can_delete
+
     /\ UNCHANGED num_open_conn
     /\ UNCHANGED active_keys
     /\ UNCHANGED num_action
     /\ UNCHANGED background_vars
+    /\ UNCHANGED <<wait_sema, global_sema>>
 
 ------------------------------------------------------------------------------
+
+canDeleteKey(k) ==
+    checkCanDeleteKey(state_map[k])
 
 DeleteKey(k) ==
     /\ background_pc = "Init"
     /\ allowAction
-    /\ state_map[k] # nil
-    /\ state_map[k].refcount = 1
+    /\ canDeleteKey(k)
 
     /\ state_map' = [state_map EXCEPT
             ![k].status = "Pending",
@@ -198,12 +240,16 @@ DeleteKey(k) ==
         ]
     /\ background_pc' = "CloseAndDelete"
     /\ background_key' = k
+    /\ num_can_delete' = num_can_delete - 1
 
     /\ UNCHANGED active_keys
     /\ UNCHANGED num_open_conn
     /\ UNCHANGED local_vars
+    /\ UNCHANGED <<wait_sema, global_sema>>
 
 ------------------------------------------------------------------------------
+
+\* TODO add close failed
 
 CloseAndDelete ==
     LET
@@ -212,12 +258,14 @@ CloseAndDelete ==
         on_normal ==
             /\ state_map' = [state_map EXCEPT ![k] = nil]
             /\ active_keys' = active_keys \ {k}
+            /\ UNCHANGED num_can_delete
 
         on_keep_state ==
             /\ state_map' = [state_map EXCEPT
-                        ![k].refcount = @ - 1,
-                        ![k].locked = @ - 1
-                    ]
+                    ![k].refcount = @ - 1,
+                    ![k].locked = @ - 1
+                ]
+            /\ UNCHANGED num_can_delete
             /\ UNCHANGED active_keys
     IN
     /\ background_pc = "CloseAndDelete"
@@ -233,6 +281,49 @@ CloseAndDelete ==
 
     /\ UNCHANGED num_action
     /\ UNCHANGED local_vars
+    /\ UNCHANGED <<wait_sema, global_sema>>
+
+------------------------------------------------------------------------------
+
+UpdateCanDelete(k) ==
+    LET
+        val == ~state_map[k].can_delete
+
+        prev_can_delete == checkCanDeleteKey(state_map[k])
+        curr_can_delete == checkCanDeleteKey(state_map'[k])
+
+        on_change_can_delete ==
+            IF prev_can_delete
+                THEN num_can_delete' = num_can_delete - 1
+                ELSE num_can_delete' = num_can_delete + 1
+    IN
+    /\ allowAction
+    /\ state_map[k] # nil
+
+    /\ state_map' = [state_map EXCEPT ![k].can_delete = val]
+    /\ IF prev_can_delete = curr_can_delete
+        THEN UNCHANGED num_can_delete
+        ELSE on_change_can_delete
+
+    /\ UNCHANGED num_open_conn
+    /\ UNCHANGED wait_sema
+    /\ UNCHANGED global_sema
+    /\ UNCHANGED local_vars
+    /\ UNCHANGED active_keys
+    /\ UNCHANGED background_vars
+
+------------------------------------------------------------------------------
+
+\* TODO update can delete
+
+AddWaitSema ==
+    LET
+        addr == Len(global_sema')
+    IN
+    /\ wait_sema = nil
+
+    /\ global_sema' = Append(global_sema, 0)
+    /\ wait_sema' = addr
 
 ------------------------------------------------------------------------------
 
@@ -246,6 +337,7 @@ TerminateCond ==
             /\ state_map[k].refcount = 1
             /\ state_map[k].status = "OK"
             /\ state_map[k].locked = 0
+    /\ background_pc = "Init"
 
 Terminated ==
     /\ TerminateCond
@@ -263,6 +355,7 @@ Next ==
         \/ DecRef(n)
     \/ \E k \in Key:
         \/ DeleteKey(k)
+        \/ UpdateCanDelete(k)
     \/ CloseAndDelete
     \/ Terminated
 
@@ -286,11 +379,14 @@ UseKeyInv ==
 
 StateIsNotLockedWhenRefcountOne ==
     \A k \in Key:
-        LET
-            pre_cond ==
-                /\ state_map[k] # nil
-                /\ state_map[k].refcount = 1
-        IN
-        pre_cond => state_map[k].locked = 0
+        canDeleteKey(k) => state_map[k].locked = 0
+
+-----------------
+
+NumCanDeleteInv ==
+    LET
+        set == {k \in Key: canDeleteKey(k)}
+    IN
+        num_can_delete = Cardinality(set)
 
 ====
