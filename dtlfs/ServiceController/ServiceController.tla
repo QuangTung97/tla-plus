@@ -292,8 +292,6 @@ DeleteKey(k) ==
 
 ------------------------------------------------------------------------------
 
-\* TODO add close failed
-
 CloseAndDelete ==
     LET
         k == background_key
@@ -310,21 +308,39 @@ CloseAndDelete ==
                 ]
             /\ UNCHANGED num_can_delete
             /\ UNCHANGED active_keys
+
+        do_delete ==
+            /\ num_open_conn' = num_open_conn - 1
+            /\ IF state_map[k].refcount = 2
+                THEN on_normal
+                ELSE on_keep_state
+
+        delete_fail ==
+            /\ state_map' = [state_map EXCEPT
+                    ![k].status = "OK",
+                    ![k].refcount = @ - 1,
+                    ![k].locked = @ - 1
+                ]
+
+            /\ IF checkCanDeleteKey(state_map'[k])
+                THEN num_can_delete' = num_can_delete + 1
+                ELSE UNCHANGED num_can_delete
+
+            /\ UNCHANGED active_keys
+            /\ UNCHANGED num_open_conn
     IN
     /\ background_pc = "CloseAndDelete"
 
     /\ background_pc' = "Init"
-    /\ num_open_conn' = num_open_conn - 1
-
-    /\ IF state_map[k].refcount = 2
-        THEN on_normal
-        ELSE on_keep_state
+    /\ \/ do_delete
+       \/ delete_fail
 
     /\ background_key' = nil
 
     /\ UNCHANGED num_action
     /\ UNCHANGED local_vars
-    /\ UNCHANGED <<wait_sema, global_sema>>
+
+    /\ updateWaitSema
 
 ------------------------------------------------------------------------------
 
