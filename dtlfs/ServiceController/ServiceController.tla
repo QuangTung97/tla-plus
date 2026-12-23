@@ -175,8 +175,6 @@ LockToSetup(n) ==
 
 ------------------------------------------------------------------------------
 
-\* TODO add setup failed
-
 SetupKey(n) ==
     LET
         k == local_key[n]
@@ -187,21 +185,44 @@ SetupKey(n) ==
                     ![k].locked = @ - 1,
                     ![k].status = "OK"
                 ]
+            /\ goto(n, "UseKey")
+            /\ UNCHANGED active_keys
+
+        dec_refcount_only ==
+            /\ state_map' = [state_map EXCEPT
+                    ![k].locked = @ - 1,
+                    ![k].refcount = @ - 1
+                ]
+            /\ UNCHANGED active_keys
+
+        delete_state_map ==
+            /\ state_map' = [state_map EXCEPT ![k] = nil]
+            /\ active_keys' = active_keys \ {k}
+
+        on_setup_fail ==
+            /\ IF state_map[k].refcount = 2
+                THEN delete_state_map
+                ELSE dec_refcount_only
+            /\ goto(n, "Init")
+            /\ UNCHANGED num_open_conn
+
+        on_pending ==
+            \/ on_normal
+            \/ on_setup_fail
 
         on_already_ready ==
             /\ state_map' = [state_map EXCEPT ![k].locked = @ - 1]
+            /\ goto(n, "UseKey")
             /\ UNCHANGED num_open_conn
+            /\ UNCHANGED active_keys
     IN
     /\ pc[n] = "SetupKey"
 
     /\ IF state_map[k].status = "OK"
         THEN on_already_ready
-        ELSE on_normal
-
-    /\ goto(n, "UseKey")
+        ELSE on_pending
 
     /\ UNCHANGED num_can_delete
-    /\ UNCHANGED active_keys
     /\ UNCHANGED local_key
     /\ UNCHANGED num_action
     /\ UNCHANGED background_vars
