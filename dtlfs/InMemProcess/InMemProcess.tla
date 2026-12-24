@@ -5,14 +5,14 @@ CONSTANTS Node, Key, max_num_action, nil
 
 VARIABLES
     pc, local_key,
-    state_map, num_action
+    mem_map, db_map, num_action
 
 local_vars == <<
     pc, local_key
 >>
 
 vars == <<
-    state_map, num_action,
+    mem_map, db_map, num_action,
     local_vars
 >>
 
@@ -30,14 +30,18 @@ TypeOK ==
     /\ pc \in [Node -> PC]
     /\ local_key \in [Node -> Null(Key)]
 
-    /\ state_map \in [Key -> Null(Nat)]
+    /\ mem_map \in [Key -> Null(Nat)]
+    /\ db_map \in [Key -> Null(Nat)]
+
     /\ num_action \in 0..max_num_action
 
 Init ==
     /\ pc = [n \in Node |-> "Init"]
     /\ local_key = [n \in Node |-> nil]
 
-    /\ state_map = [k \in Key |-> nil]
+    /\ mem_map = [k \in Key |-> nil]
+    /\ db_map = [k \in Key |-> nil]
+
     /\ num_action = 0
 
 -------------------------------------------------------------------------------
