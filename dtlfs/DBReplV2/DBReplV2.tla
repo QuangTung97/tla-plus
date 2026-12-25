@@ -167,13 +167,14 @@ updateLeaderNeedAdd(l, conf) ==
     LET
         pos_map == leader_pos_map'[l]
 
-        allow_move(x) ==
-            /\ leader_syncing'[l] = {}
+        allow_add(x) ==
+            /\ leader_syncing'[l] \intersect conf.isr = {}
+            /\ x \notin leader_syncing'[l]
             /\ pos_map[x] >= commit_pos'[l]
 
-        move_set == {x \in conf.adding: allow_move(x)}
+        add_set == {x \in conf.adding: allow_add(x)}
     IN
-    /\ leader_need_add' = [leader_need_add EXCEPT ![l] = move_set]
+    /\ leader_need_add' = [leader_need_add EXCEPT ![l] = add_set]
 
 --------------------
 
@@ -817,7 +818,7 @@ FollowerValidLogMatching ==
 
 LeaderNeedAddAndSyncingNodes ==
     \A n \in Node:
-        leader_need_add[n] # {} => leader_syncing[n] = {}
+        leader_need_add[n] \intersect leader_syncing[n] = {}
 
 --------------------
 
