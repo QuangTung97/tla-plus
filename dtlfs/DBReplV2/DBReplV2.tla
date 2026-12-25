@@ -446,6 +446,8 @@ SyncLatestLogPos(l, x) ==
     /\ UNCHANGED leader_pos_map
     /\ UNCHANGED leader_syncing
     /\ UNCHANGED leader_need_add
+    /\ UNCHANGED is_leader
+    /\ UNCHANGED leader_isr_synced
 
     /\ configUnchanged
 
@@ -492,12 +494,12 @@ CopyFullDBToFollower(l, x) ==
     /\ copyFromLeader(retention_pos, l, x)
     /\ copyFromLeader(valid_log_pos, l, x)
     /\ copyFromLeader(log, l, x)
+    /\ copyFromLeader(leader_isr_synced, l, x)
 
-    /\ UNCHANGED leader_pos_map
-    /\ UNCHANGED leader_need_add
-    /\ UNCHANGED leader_syncing
-    /\ UNCHANGED is_leader
-    /\ UNCHANGED leader_isr_synced \* TODO check?
+    /\ UNCHANGED leader_pos_map \* in-mem only
+    /\ UNCHANGED leader_need_add \* in-mem only
+    /\ UNCHANGED leader_syncing \* in-mem only
+    /\ UNCHANGED is_leader \* in-mem-only
 
     /\ UNCHANGED god_log
 
