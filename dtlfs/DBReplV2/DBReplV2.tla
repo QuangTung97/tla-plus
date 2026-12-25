@@ -26,7 +26,6 @@ vars == <<
 
 \* TODO add leader_runners set var
 \* TODO add leader_follower_commit map var
-
 \* TODO add leader_runners matching inv
 
 ----------------------------------------------------------------------
@@ -330,6 +329,48 @@ SyncConfig(n) ==
 
     /\ UNCHANGED retention_pos
     /\ UNCHANGED num_action
+    /\ UNCHANGED global_config
+
+----------------------------------------------------------------------
+
+RestartNode(n) ==
+    LET
+        conf == local_config[n]
+
+        init_pos_map == initLeaderPosMap(n, conf)
+        follower_set == getConfFollowers(n, conf)
+
+        syncing_nodes ==
+            IF leader_isr_synced[n]
+                THEN follower_set \ conf.isr
+                ELSE follower_set
+
+        on_leader ==
+            /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = init_pos_map]
+            /\ leader_syncing' = [leader_syncing EXCEPT ![n] = syncing_nodes]
+            /\ updateCommitPos(n, conf.isr)
+            /\ updateLeaderNeedAdd(n, conf)
+
+        on_follower ==
+            /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = nil]
+            /\ leader_syncing' = [leader_syncing EXCEPT ![n] = {}]
+            /\ leader_need_add' = [leader_need_add EXCEPT ![n] = {}]
+            /\ UNCHANGED <<commit_pos, god_log>>
+    IN
+    /\ allowAction
+
+    /\ is_leader' = [is_leader EXCEPT ![n] = isLocalLeader(n)]
+    /\ UNCHANGED log
+
+    /\ IF isLocalLeader(n)
+        THEN on_leader
+        ELSE on_follower
+
+    /\ UNCHANGED leader_isr_synced
+    /\ UNCHANGED local_config
+    /\ UNCHANGED local_epoch
+    /\ UNCHANGED retention_pos
+    /\ UNCHANGED valid_log_pos
     /\ UNCHANGED global_config
 
 ----------------------------------------------------------------------
@@ -711,7 +752,6 @@ TerminateCond ==
         /\ local_epoch[n] = global_config.epoch
         /\ Len(log[n]) = commit_pos[n]
         /\ commit_pos[n] = commit_pos[leader]
-        \* TODO add matching commit pos and retention pos
 
 Terminated ==
     /\ TerminateCond
@@ -723,6 +763,7 @@ Next ==
     \/ \E n \in Node:
         \/ SyncConfig(n)
         \/ DeleteOldLog(n)
+        \/ RestartNode(n)
     \/ \E n \in Node, v \in Value:
         \/ AddLogEntry(n, v)
     \/ \E l, x \in Node:
