@@ -27,7 +27,6 @@ vars == <<
 \* TODO add leader_runners set var
 \* TODO add leader_follower_commit map var
 
-\* TODO add leader_isr_synced matching inv
 \* TODO add leader_runners matching inv
 
 ----------------------------------------------------------------------
@@ -180,7 +179,6 @@ updateLeaderNeedAdd(l, conf) ==
         pos_map == leader_pos_map'[l]
 
         allow_add(x) ==
-            \* TODO use new var directly
             /\ leader_syncing'[l] \intersect conf.isr = {}
             /\ x \notin leader_syncing'[l]
             /\ pos_map[x] >= commit_pos'[l]
@@ -251,6 +249,15 @@ updateLeaderPosMap(n, conf) ==
 
 ----------------------------------------------------------------------
 
+updateLeaderIsrSynced(n) ==
+    LET
+        val ==
+            leader_syncing'[n] \intersect local_config'[n].isr = {}
+    IN
+    leader_isr_synced' = [leader_isr_synced EXCEPT ![n] = val]
+
+----------------------------------------------------------------------
+
 SyncConfig(n) ==
     LET
         conf == global_config
@@ -289,6 +296,7 @@ SyncConfig(n) ==
             /\ updateCommitPos(n, conf.isr)
             /\ updateLeaderNeedAdd(n, conf)
             /\ valid_log_pos' = [valid_log_pos EXCEPT ![n] = Len(log[n])]
+            /\ updateLeaderIsrSynced(n)
 
         on_follower_epoch_changed ==
             /\ valid_log_pos' = [valid_log_pos EXCEPT ![n] = commit_pos[n]]
@@ -307,6 +315,7 @@ SyncConfig(n) ==
                 ELSE on_follower_epoch_same
             /\ UNCHANGED commit_pos
             /\ UNCHANGED god_log
+            /\ UNCHANGED leader_isr_synced
     IN
     /\ local_config[n] # nil => local_config[n].revision < conf.revision
 
@@ -319,7 +328,6 @@ SyncConfig(n) ==
         THEN on_leader
         ELSE on_follower
 
-    /\ UNCHANGED leader_isr_synced
     /\ UNCHANGED retention_pos
     /\ UNCHANGED num_action
     /\ UNCHANGED global_config
@@ -527,17 +535,21 @@ UpdateLeaderPosMap(l, x) ==
     /\ allow_cond
 
     /\ leader_pos_map' = [leader_pos_map EXCEPT ![l][x] = pos]
+
     /\ UNCHANGED log
+    /\ configUnchanged
+
     /\ updateCommitPos(l, getEffectiveISR(l))
-    /\ IF is_last_entry
-        THEN clear_syncing
-        ELSE UNCHANGED leader_syncing
+    /\ IF is_last_entry THEN
+            /\ clear_syncing
+            /\ updateLeaderIsrSynced(l)
+        ELSE
+            /\ UNCHANGED leader_syncing
+            /\ UNCHANGED leader_isr_synced
     /\ updateLeaderNeedAdd(l, local_config[l])
 
     /\ UNCHANGED is_leader
-    /\ UNCHANGED leader_isr_synced
     /\ UNCHANGED valid_log_pos
-    /\ configUnchanged
 
 ----------------------------------------------------------------------
 
@@ -940,5 +952,20 @@ LogNullAndRetentionPosInv ==
 IsLeaderVarInv ==
     \A n \in Node:
         isLocalLeader(n) <=> is_leader[n]
+
+--------------------
+
+LeaderISRSyncedInv ==
+    \A n \in Node:
+        LET
+            left_cond == leader_isr_synced[n]
+
+            right_cond ==
+                local_config[n].isr \intersect leader_syncing[n] = {}
+
+            cond ==
+                left_cond <=> right_cond
+        IN
+        is_leader[n] => cond
 
 ====
