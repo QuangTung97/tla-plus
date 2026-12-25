@@ -6,6 +6,7 @@ CONSTANTS Node, Value, max_num_action, nil
 VARIABLES
     global_config,
     local_config, local_epoch,
+    is_leader, leader_isr_synced,
     log, god_log,
     commit_pos, retention_pos,
     leader_pos_map, leader_syncing,
@@ -15,12 +16,19 @@ VARIABLES
 vars == <<
     global_config,
     local_config, local_epoch,
+    is_leader, leader_isr_synced,
     log, god_log,
     commit_pos, retention_pos,
     leader_pos_map, leader_syncing,
     leader_need_add, valid_log_pos,
     num_action
 >>
+
+\* TODO add leader_runners set var
+\* TODO add leader_follower_commit map var
+
+\* TODO add leader_isr_synced matching inv
+\* TODO add leader_runners matching inv
 
 ----------------------------------------------------------------------
 
@@ -86,6 +94,8 @@ TypeOK ==
 
     /\ local_config \in [Node -> Null(Config)]
     /\ local_epoch \in [Node -> Epoch]
+    /\ is_leader \in [Node -> BOOLEAN]
+    /\ leader_isr_synced \in [Node -> BOOLEAN]
 
     /\ log \in [Node -> Seq(Null(LogEntry))]
     /\ god_log \in Seq(LogEntry)
@@ -106,6 +116,8 @@ Init ==
 
     /\ local_config = [n \in Node |-> nil]
     /\ local_epoch = [n \in Node |-> 10]
+    /\ is_leader = [n \in Node |-> FALSE]
+    /\ leader_isr_synced = [n \in Node |-> FALSE]
 
     /\ log = [n \in Node |-> <<>>]
     /\ god_log = <<>>
@@ -168,6 +180,7 @@ updateLeaderNeedAdd(l, conf) ==
         pos_map == leader_pos_map'[l]
 
         allow_add(x) ==
+            \* TODO use new var directly
             /\ leader_syncing'[l] \intersect conf.isr = {}
             /\ x \notin leader_syncing'[l]
             /\ pos_map[x] >= commit_pos'[l]
@@ -257,6 +270,7 @@ SyncConfig(n) ==
             /\ leader_syncing' = [leader_syncing EXCEPT
                     ![n] = conf_followers
                 ]
+            /\ is_leader' = [is_leader EXCEPT ![n] = TRUE]
 
         old_synced_set ==
             getConfFollowers(n, local_config[n]) \ leader_syncing[n]
@@ -266,6 +280,7 @@ SyncConfig(n) ==
             /\ leader_syncing' = [leader_syncing EXCEPT
                     ![n] = conf_followers \ old_synced_set
                 ]
+            /\ UNCHANGED is_leader
 
         on_leader ==
             /\ IF epoch_changed
@@ -277,9 +292,11 @@ SyncConfig(n) ==
 
         on_follower_epoch_changed ==
             /\ valid_log_pos' = [valid_log_pos EXCEPT ![n] = commit_pos[n]]
+            /\ is_leader' = [is_leader EXCEPT ![n] = FALSE]
 
         on_follower_epoch_same ==
             /\ UNCHANGED valid_log_pos
+            /\ UNCHANGED is_leader
 
         on_follower ==
             /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = nil]
@@ -302,6 +319,7 @@ SyncConfig(n) ==
         THEN on_leader
         ELSE on_follower
 
+    /\ UNCHANGED leader_isr_synced
     /\ UNCHANGED retention_pos
     /\ UNCHANGED num_action
     /\ UNCHANGED global_config
@@ -329,6 +347,8 @@ AddLogEntry(n, v) ==
 
     /\ UNCHANGED leader_need_add
     /\ UNCHANGED leader_syncing
+    /\ UNCHANGED is_leader
+    /\ UNCHANGED leader_isr_synced
 
     /\ UNCHANGED retention_pos
     /\ UNCHANGED local_epoch
@@ -391,6 +411,8 @@ SyncLogEntry(l, x) ==
     /\ UNCHANGED leader_pos_map
     /\ UNCHANGED leader_syncing
     /\ UNCHANGED leader_need_add
+    /\ UNCHANGED is_leader
+    /\ UNCHANGED leader_isr_synced
 
     /\ configUnchanged
 
@@ -440,7 +462,9 @@ SyncFollowerEpoch(l, x) ==
     /\ leader_syncing' = [leader_syncing EXCEPT ![x] = {}]
     /\ leader_need_add' = [leader_need_add EXCEPT ![x] = {}]
     /\ valid_log_pos' = [valid_log_pos EXCEPT ![x] = commit_pos[x]]
+    /\ is_leader' = [is_leader EXCEPT ![x] = FALSE]
 
+    /\ UNCHANGED leader_isr_synced
     /\ UNCHANGED log
     /\ UNCHANGED commit_pos
     /\ UNCHANGED god_log
@@ -472,6 +496,8 @@ CopyFullDBToFollower(l, x) ==
     /\ UNCHANGED leader_pos_map
     /\ UNCHANGED leader_need_add
     /\ UNCHANGED leader_syncing
+    /\ UNCHANGED is_leader
+    /\ UNCHANGED leader_isr_synced \* TODO check?
 
     /\ UNCHANGED god_log
 
@@ -506,6 +532,8 @@ UpdateLeaderPosMap(l, x) ==
         ELSE UNCHANGED leader_syncing
     /\ updateLeaderNeedAdd(l, local_config[l])
 
+    /\ UNCHANGED is_leader
+    /\ UNCHANGED leader_isr_synced
     /\ UNCHANGED valid_log_pos
     /\ configUnchanged
 
@@ -528,6 +556,8 @@ FollowerSyncCommitPos(l, x) ==
     /\ UNCHANGED leader_pos_map
     /\ UNCHANGED leader_syncing
     /\ UNCHANGED leader_need_add
+    /\ UNCHANGED is_leader
+    /\ UNCHANGED leader_isr_synced
     /\ configUnchanged
 
 ----------------------------------------------------------------------
@@ -578,6 +608,8 @@ UpdateGlobalConfig(nodes) ==
     /\ UNCHANGED leader_pos_map
     /\ UNCHANGED leader_syncing
     /\ UNCHANGED leader_need_add
+    /\ UNCHANGED is_leader
+    /\ UNCHANGED leader_isr_synced
     /\ UNCHANGED valid_log_pos
 
 ----------------------------------------------------------------------
@@ -607,6 +639,8 @@ AddToGlobalISR(l, x) ==
     /\ UNCHANGED retention_pos
     /\ UNCHANGED leader_pos_map
     /\ UNCHANGED leader_syncing
+    /\ UNCHANGED is_leader
+    /\ UNCHANGED leader_isr_synced
 
 ----------------------------------------------------------------------
 
@@ -637,6 +671,8 @@ DeleteOldLog(n) ==
     /\ UNCHANGED leader_need_add
     /\ UNCHANGED leader_syncing
     /\ UNCHANGED valid_log_pos
+    /\ UNCHANGED is_leader
+    /\ UNCHANGED leader_isr_synced
 
     /\ UNCHANGED num_action
     /\ UNCHANGED local_epoch
@@ -896,5 +932,11 @@ LogNullAndRetentionPosInv ==
     \A n \in Node:
         \A pos \in DOMAIN log[n]:
             pos >= retention_pos[n] <=> log[n][pos] # nil
+
+--------------------
+
+IsLeaderVarInv ==
+    \A n \in Node:
+        isLocalLeader(n) <=> is_leader[n]
 
 ====
