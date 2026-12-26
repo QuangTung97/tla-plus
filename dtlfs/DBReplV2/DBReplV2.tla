@@ -611,12 +611,16 @@ UpdateLeaderPosMap(l, x) ==
         pos == valid_log_pos[x]
         pos_map == leader_pos_map[l]
 
+        new_follower_commit == Min({commit_pos[l], commit_pos[x]})
+
+        extra_allow_conds ==
+            \/ x \in leader_syncing[l]
+            \/ follower_commit_map[l][x] < new_follower_commit
+
         allow_cond ==
             \/ pos > pos_map[x]
             \/ /\ pos = pos_map[x]
-               /\ x \in leader_syncing[l]
-
-        new_follower_commit == Min({commit_pos[l], commit_pos[x]})
+               /\ extra_allow_conds
 
         update_follower_commit ==
             IF follower_commit_map[l][x] < new_follower_commit THEN
@@ -626,7 +630,9 @@ UpdateLeaderPosMap(l, x) ==
             ELSE
                 UNCHANGED follower_commit_map
 
-        is_last_entry == pos = Len(log[x])
+        is_last_entry ==
+            /\ pos = Len(log[x])
+            /\ x \in leader_syncing[l]
 
         clear_syncing ==
             leader_syncing' = [leader_syncing EXCEPT ![l] = @ \ {x}]
