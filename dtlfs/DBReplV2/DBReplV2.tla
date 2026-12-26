@@ -278,8 +278,10 @@ updateLeaderIsrSynced(n) ==
             /\ is_leader'[n]
             /\ leader_syncing'[n] \intersect local_config'[n].isr = {}
     IN
-    \* TODO do nothing if already = TRUE
-    leader_isr_synced' = [leader_isr_synced EXCEPT ![n] = val]
+    IF leader_isr_synced[n] THEN
+        UNCHANGED leader_isr_synced
+    ELSE
+        leader_isr_synced' = [leader_isr_synced EXCEPT ![n] = val]
 
 ----------------------------------------------------------------------
 
@@ -365,7 +367,6 @@ SyncConfig(n) ==
             /\ UNCHANGED leader_isr_synced
 
         on_follower ==
-            \* TODO move to epoch changed
             /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = nil]
             /\ follower_commit_map' = [follower_commit_map EXCEPT ![n] = nil]
             /\ leader_syncing' = [leader_syncing EXCEPT ![n] = {}]
@@ -401,25 +402,40 @@ RestartNode(n) ==
     LET
         conf == local_config[n]
 
-        init_pos_map == initLeaderPosMap(n, conf)
+        follower_set == getConfFollowers(n, conf)
 
+        at_commit_map == [x \in follower_set |-> commit_pos[n]]
+
+        on_leader_already_synced ==
+            /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = at_commit_map]
+            /\ follower_commit_map' = [follower_commit_map EXCEPT
+                    ![n] = at_commit_map
+                ]
+            /\ leader_syncing' = [leader_syncing EXCEPT ![n] = {}]
+            /\ leader_isr_synced' = [leader_isr_synced EXCEPT ![n] = TRUE]
+            /\ updateCommitPos(n, conf.isr)
+            /\ updateLeaderNeedAdd(n, conf)
+            /\ leader_runners' = [leader_runners EXCEPT ![n] = {}]
+            /\ UNCHANGED follower_synced
+
+        init_pos_map == initLeaderPosMap(n, conf)
         init_follower_commit == initFollowerCommitMap(n, conf)
 
-        follower_set == getConfFollowers(n, conf)
-        syncing_nodes ==
-            IF leader_isr_synced[n]
-                THEN follower_set \ conf.isr
-                ELSE follower_set
-
-        on_leader ==
+        on_leader_normal ==
             /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = init_pos_map]
             /\ follower_commit_map' = [follower_commit_map EXCEPT
                     ![n] = init_follower_commit
                 ]
-            /\ leader_syncing' = [leader_syncing EXCEPT ![n] = syncing_nodes]
+            /\ leader_syncing' = [leader_syncing EXCEPT ![n] = follower_set]
             /\ updateCommitPos(n, conf.isr)
             /\ updateLeaderNeedAdd(n, conf)
             /\ updateLeaderRunners(n)
+            /\ updateLeaderIsrSynced(n)
+
+        on_leader ==
+            /\ IF follower_synced[n]
+                THEN on_leader_already_synced
+                ELSE on_leader_normal
 
         on_follower ==
             /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = nil]
@@ -427,6 +443,7 @@ RestartNode(n) ==
             /\ leader_syncing' = [leader_syncing EXCEPT ![n] = {}]
             /\ leader_need_add' = [leader_need_add EXCEPT ![n] = {}]
             /\ leader_runners' = [leader_runners EXCEPT ![n] = {}]
+            /\ leader_isr_synced' = [leader_isr_synced EXCEPT ![n] = FALSE]
 
             /\ UNCHANGED follower_synced
             /\ UNCHANGED <<commit_pos, god_log>>
@@ -441,7 +458,6 @@ RestartNode(n) ==
         THEN on_leader
         ELSE on_follower
 
-    /\ UNCHANGED leader_isr_synced
     /\ UNCHANGED local_epoch
     /\ UNCHANGED retention_pos
     /\ UNCHANGED valid_log_pos
