@@ -251,7 +251,8 @@ updateLeaderPosMap(n, conf) ==
 updateLeaderIsrSynced(n) ==
     LET
         val ==
-            leader_syncing'[n] \intersect local_config'[n].isr = {}
+            /\ is_leader'[n]
+            /\ leader_syncing'[n] \intersect local_config'[n].isr = {}
     IN
     leader_isr_synced' = [leader_isr_synced EXCEPT ![n] = val]
 
@@ -300,10 +301,12 @@ SyncConfig(n) ==
         on_follower_epoch_changed ==
             /\ valid_log_pos' = [valid_log_pos EXCEPT ![n] = commit_pos[n]]
             /\ is_leader' = [is_leader EXCEPT ![n] = FALSE]
+            /\ updateLeaderIsrSynced(n)
 
         on_follower_epoch_same ==
             /\ UNCHANGED valid_log_pos
             /\ UNCHANGED is_leader
+            /\ UNCHANGED leader_isr_synced
 
         on_follower ==
             /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = nil]
@@ -314,7 +317,6 @@ SyncConfig(n) ==
                 ELSE on_follower_epoch_same
             /\ UNCHANGED commit_pos
             /\ UNCHANGED god_log
-            /\ UNCHANGED leader_isr_synced
     IN
     /\ local_config[n] # nil => local_config[n].revision < conf.revision
 
@@ -514,8 +516,8 @@ SyncFollowerEpoch(l, x) ==
     /\ leader_need_add' = [leader_need_add EXCEPT ![x] = {}]
     /\ valid_log_pos' = [valid_log_pos EXCEPT ![x] = commit_pos[x]]
     /\ is_leader' = [is_leader EXCEPT ![x] = FALSE]
+    /\ updateLeaderIsrSynced(x)
 
-    /\ UNCHANGED leader_isr_synced
     /\ UNCHANGED log
     /\ UNCHANGED commit_pos
     /\ UNCHANGED god_log
@@ -543,12 +545,13 @@ CopyFullDBToFollower(l, x) ==
     /\ copyFromLeader(retention_pos, l, x)
     /\ copyFromLeader(valid_log_pos, l, x)
     /\ copyFromLeader(log, l, x)
-    /\ copyFromLeader(leader_isr_synced, l, x)
 
-    /\ UNCHANGED leader_pos_map \* in-mem only
-    /\ UNCHANGED leader_need_add \* in-mem only
-    /\ UNCHANGED leader_syncing \* in-mem only
-    /\ UNCHANGED is_leader \* in-mem-only
+    \* in-mem only fields
+    /\ UNCHANGED leader_pos_map
+    /\ UNCHANGED leader_need_add
+    /\ UNCHANGED leader_syncing
+    /\ UNCHANGED is_leader
+    /\ UNCHANGED leader_isr_synced
 
     /\ UNCHANGED god_log
 
@@ -579,6 +582,7 @@ UpdateLeaderPosMap(l, x) ==
 
     /\ UNCHANGED log
     /\ configUnchanged
+    /\ UNCHANGED is_leader
 
     /\ updateCommitPos(l, getEffectiveISR(l))
     /\ IF is_last_entry THEN
@@ -589,7 +593,6 @@ UpdateLeaderPosMap(l, x) ==
             /\ UNCHANGED leader_isr_synced
     /\ updateLeaderNeedAdd(l, local_config[l])
 
-    /\ UNCHANGED is_leader
     /\ UNCHANGED valid_log_pos
 
 ----------------------------------------------------------------------
@@ -1002,11 +1005,9 @@ LeaderISRSyncedInv ==
             left_cond == leader_isr_synced[n]
 
             right_cond ==
-                local_config[n].isr \intersect leader_syncing[n] = {}
-
-            cond ==
-                left_cond <=> right_cond
+                /\ isLocalLeader(n)
+                /\ local_config[n].isr \intersect leader_syncing[n] = {}
         IN
-        is_leader[n] => cond
+        /\ left_cond <=> right_cond
 
 ====
