@@ -278,10 +278,7 @@ updateLeaderIsrSynced(n) ==
             /\ is_leader'[n]
             /\ leader_syncing'[n] \intersect local_config'[n].isr = {}
     IN
-    IF leader_isr_synced[n] THEN
-        UNCHANGED leader_isr_synced
-    ELSE
-        leader_isr_synced' = [leader_isr_synced EXCEPT ![n] = val]
+    /\ leader_isr_synced' = [leader_isr_synced EXCEPT ![n] = val]
 
 ----------------------------------------------------------------------
 
