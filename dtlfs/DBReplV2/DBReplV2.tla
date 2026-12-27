@@ -173,7 +173,7 @@ updateCommitPos(n, isr) ==
 
 --------------------
 
-updateLeaderNeedAdd(l, conf) ==
+updateLeaderNeedAdd(l, conf, with_clear) ==
     LET
         pos_map == leader_pos_map'[l]
 
@@ -183,8 +183,15 @@ updateLeaderNeedAdd(l, conf) ==
             /\ pos_map[x] >= commit_pos'[l]
 
         add_set == {x \in conf.adding: allow_add(x)}
+
+        old_set == leader_need_add[l]
+
+        new_set ==
+            IF with_clear
+                THEN add_set
+                ELSE old_set \union add_set
     IN
-    /\ leader_need_add' = [leader_need_add EXCEPT ![l] = add_set]
+    /\ leader_need_add' = [leader_need_add EXCEPT ![l] = new_set]
 
 --------------------
 
@@ -312,7 +319,7 @@ updateLeaderRunners(l) ==
 
 onLeaderDeferCalls(n, conf) ==
     /\ updateCommitPos(n, conf.isr)
-    /\ updateLeaderNeedAdd(n, conf)
+    /\ updateLeaderNeedAdd(n, conf, TRUE)
     /\ updateLeaderIsReady(n)
     /\ updateLeaderRunners(n)
 
@@ -444,7 +451,7 @@ RestartNode(n) ==
             /\ leader_syncing' = [leader_syncing EXCEPT ![n] = {}]
             /\ leader_is_ready' = [leader_is_ready EXCEPT ![n] = TRUE]
             /\ UNCHANGED <<commit_pos, god_log>>
-            /\ updateLeaderNeedAdd(n, conf)
+            /\ updateLeaderNeedAdd(n, conf, TRUE)
             /\ leader_runners' = [leader_runners EXCEPT ![n] = {}]
             /\ UNCHANGED follower_synced
 
@@ -721,7 +728,7 @@ UpdateLeaderPosMap(l, x) ==
             /\ clear_syncing
         ELSE
             /\ UNCHANGED leader_syncing
-    /\ updateLeaderNeedAdd(l, local_config[l])
+    /\ updateLeaderNeedAdd(l, local_config[l], FALSE)
     /\ updateLeaderRunners(l)
     /\ updateLeaderIsReady(l)
 
@@ -765,15 +772,13 @@ UpdateGlobalConfig(nodes) ==
 
         new_adding == nodes \ new_isr
 
-        leader_unchanged ==
-            global_config.leader \in new_isr
-
         update_member_only ==
-            global_config' = [global_config EXCEPT
-                !.isr = new_isr,
-                !.adding = new_adding,
-                !.revision = @ + 1
-            ]
+            /\ global_config.leader \in new_isr
+            /\ global_config' = [global_config EXCEPT
+                    !.isr = new_isr,
+                    !.adding = new_adding,
+                    !.revision = @ + 1
+                ]
 
         update_leader(l) ==
             global_config' = [
@@ -788,9 +793,8 @@ UpdateGlobalConfig(nodes) ==
     /\ nodes # old_nodes
     /\ new_isr # {}
 
-    /\ IF leader_unchanged
-        THEN update_member_only
-        ELSE \E l \in new_isr: update_leader(l)
+    /\ \/ update_member_only
+       \/ \E l \in new_isr: update_leader(l)
 
     /\ UNCHANGED commit_pos
     /\ UNCHANGED retention_pos
