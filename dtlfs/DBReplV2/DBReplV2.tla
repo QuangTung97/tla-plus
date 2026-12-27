@@ -642,17 +642,7 @@ SyncFollowerEpoch(l, x) ==
     /\ local_epoch[x] < local_epoch[l]
 
     /\ local_epoch' = [local_epoch EXCEPT ![x] = local_epoch[l]]
-
-    /\ leader_pos_map' = [leader_pos_map EXCEPT ![x] = nil]
-    /\ follower_commit_map' = [follower_commit_map EXCEPT ![x] = nil]
-    /\ leader_syncing' = [leader_syncing EXCEPT ![x] = {}]
-    /\ leader_need_add' = [leader_need_add EXCEPT ![x] = {}]
-    /\ valid_log_pos' = [valid_log_pos EXCEPT ![x] = commit_pos[x]]
-    /\ is_leader' = [is_leader EXCEPT ![x] = FALSE]
-    /\ leader_ready_pos' = [leader_ready_pos EXCEPT ![x] = nil]
-
-    /\ updateLeaderIsReady(x)
-    /\ updateLeaderRunners(x)
+    /\ onFollowerEpochChanged(x, local_config[x])
 
     /\ UNCHANGED log
     /\ UNCHANGED commit_pos
