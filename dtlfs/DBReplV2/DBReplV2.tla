@@ -433,11 +433,14 @@ RestartNode(n) ==
 
         at_commit_map == [x \in follower_set |-> commit_pos[n]]
 
+        last_pos == Len(log[n])
+
         on_leader_already_synced ==
             /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = at_commit_map]
             /\ follower_commit_map' = [follower_commit_map EXCEPT
                     ![n] = at_commit_map
                 ]
+            /\ leader_ready_pos' = [leader_ready_pos EXCEPT ![n] = last_pos]
             /\ leader_syncing' = [leader_syncing EXCEPT ![n] = {}]
             /\ leader_is_ready' = [leader_is_ready EXCEPT ![n] = TRUE]
             /\ UNCHANGED <<commit_pos, god_log>>
@@ -445,10 +448,7 @@ RestartNode(n) ==
             /\ leader_runners' = [leader_runners EXCEPT ![n] = {}]
             /\ UNCHANGED follower_synced
 
-        last_pos == Len(log[n])
-
         on_leader ==
-            /\ leader_ready_pos' = [leader_ready_pos EXCEPT ![n] = last_pos]
             /\ IF follower_synced[n]
                 THEN on_leader_already_synced
                 ELSE onLeaderEpochChanged(n, conf)
