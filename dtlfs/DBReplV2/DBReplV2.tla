@@ -1082,18 +1082,24 @@ LeaderNeedAddAndSyncingNodes ==
 LeaderNeedAddSetMatchLeaderPos ==
     \A n \in Node:
         LET
+            isr == local_config[n].isr
+
             pre_cond ==
                 /\ isLocalLeader(n)
-                /\ leader_syncing[n] = {}
+                /\ leader_syncing[n] \intersect isr = {}
 
             pos_map == leader_pos_map[n]
 
-            adding_set ==
-                local_config[n].adding \ leader_need_add[n]
+            cond_of(x) ==
+                IF x \in leader_need_add[n] THEN
+                    pos_map[x] >= commit_pos[n]
+                ELSE IF x \in leader_syncing[n] THEN
+                    TRUE
+                ELSE
+                    pos_map[x] < commit_pos[n]
 
             cond ==
-                \A x \in adding_set:
-                    /\ pos_map[x] < commit_pos[n]
+                \A x \in local_config[n].adding: cond_of(x)
         IN
             pre_cond => cond
 
