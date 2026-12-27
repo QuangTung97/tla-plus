@@ -1069,7 +1069,9 @@ FollowerValidLogMatching ==
 
 LeaderNeedAddAndSyncingNodes ==
     \A n \in Node:
-        leader_need_add[n] \intersect leader_syncing[n] = {}
+        /\ leader_need_add[n] \intersect leader_syncing[n] = {}
+        /\ leader_need_add[n] # {} =>
+                leader_syncing[n] \intersect local_config[n].isr = {}
 
 --------------------
 
