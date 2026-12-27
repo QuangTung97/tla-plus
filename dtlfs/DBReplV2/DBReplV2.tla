@@ -440,24 +440,10 @@ RestartNode(n) ==
                 ]
             /\ leader_syncing' = [leader_syncing EXCEPT ![n] = {}]
             /\ leader_is_ready' = [leader_is_ready EXCEPT ![n] = TRUE]
-            /\ updateCommitPos(n, conf.isr)
+            /\ UNCHANGED <<commit_pos, god_log>>
             /\ updateLeaderNeedAdd(n, conf)
             /\ leader_runners' = [leader_runners EXCEPT ![n] = {}]
             /\ UNCHANGED follower_synced
-
-        init_pos_map == initLeaderPosMap(n, conf)
-        init_follower_commit == initFollowerCommitMap(n, conf)
-
-        on_leader_normal ==
-            /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = init_pos_map]
-            /\ follower_commit_map' = [follower_commit_map EXCEPT
-                    ![n] = init_follower_commit
-                ]
-            /\ leader_syncing' = [leader_syncing EXCEPT ![n] = follower_set]
-            /\ updateCommitPos(n, conf.isr)
-            /\ updateLeaderNeedAdd(n, conf)
-            /\ updateLeaderRunners(n)
-            /\ updateLeaderIsReady(n)
 
         last_pos == Len(log[n])
 
@@ -465,16 +451,14 @@ RestartNode(n) ==
             /\ leader_ready_pos' = [leader_ready_pos EXCEPT ![n] = last_pos]
             /\ IF follower_synced[n]
                 THEN on_leader_already_synced
-                ELSE on_leader_normal
+                ELSE onLeaderEpochChanged(n, conf)
 
         on_follower ==
-            /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = nil]
-            /\ follower_commit_map' = [follower_commit_map EXCEPT ![n] = nil]
-            /\ leader_syncing' = [leader_syncing EXCEPT ![n] = {}]
+            /\ leader_is_ready' = [leader_is_ready EXCEPT ![n] = FALSE]
             /\ leader_need_add' = [leader_need_add EXCEPT ![n] = {}]
             /\ leader_runners' = [leader_runners EXCEPT ![n] = {}]
-            /\ leader_ready_pos' = [leader_ready_pos EXCEPT ![n] = nil]
-            /\ leader_is_ready' = [leader_is_ready EXCEPT ![n] = FALSE]
+
+            /\ followerClearVars(n, conf)
 
             /\ UNCHANGED follower_synced
             /\ UNCHANGED <<commit_pos, god_log>>
