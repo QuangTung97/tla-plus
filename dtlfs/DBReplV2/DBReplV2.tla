@@ -310,6 +310,54 @@ updateLeaderRunners(l) ==
 
 ----------------------------------------------------------------------
 
+onLeaderDeferCalls(n, conf) ==
+    /\ updateCommitPos(n, conf.isr)
+    /\ updateLeaderNeedAdd(n, conf)
+    /\ updateLeaderIsReady(n)
+    /\ updateLeaderRunners(n)
+
+----------------------------------------------------------------------
+
+onLeaderEpochChanged(n, conf) ==
+    LET
+        conf_followers == getConfFollowers(n, conf)
+
+        init_pos_map == initLeaderPosMap(n, conf)
+        init_follower_commit == initFollowerCommitMap(n, conf)
+
+        last_pos == Len(log[n])
+    IN
+    /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = init_pos_map]
+    /\ follower_commit_map' = [follower_commit_map EXCEPT
+            ![n] = init_follower_commit
+        ]
+    /\ leader_syncing' = [leader_syncing EXCEPT
+            ![n] = conf_followers
+        ]
+    /\ is_leader' = [is_leader EXCEPT ![n] = TRUE]
+    /\ leader_ready_pos' = [leader_ready_pos EXCEPT ![n] = last_pos]
+    /\ valid_log_pos' = [valid_log_pos EXCEPT ![n] = last_pos]
+
+    /\ onLeaderDeferCalls(n, conf)
+
+----------------------------------------------------------------------
+
+followerClearVars(n, conf) ==
+    /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = nil]
+    /\ follower_commit_map' = [follower_commit_map EXCEPT ![n] = nil]
+    /\ leader_syncing' = [leader_syncing EXCEPT ![n] = {}]
+    /\ leader_ready_pos' = [leader_ready_pos EXCEPT ![n] = nil]
+
+onFollowerEpochChanged(n, conf) ==
+    /\ followerClearVars(n, conf)
+    /\ valid_log_pos' = [valid_log_pos EXCEPT ![n] = commit_pos[n]]
+    /\ is_leader' = [is_leader EXCEPT ![n] = FALSE]
+    /\ leader_need_add' = [leader_need_add EXCEPT ![n] = {}]
+    /\ updateLeaderIsReady(n)
+    /\ updateLeaderRunners(n)
+
+----------------------------------------------------------------------
+
 SyncConfig(n) ==
     LET
         conf == global_config
@@ -322,22 +370,6 @@ SyncConfig(n) ==
         epoch_changed ==
             local_epoch[n] < conf.epoch
 
-        init_pos_map == initLeaderPosMap(n, conf)
-        init_follower_commit == initFollowerCommitMap(n, conf)
-
-        last_pos == Len(log[n])
-
-        on_leader_epoch_changed ==
-            /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = init_pos_map]
-            /\ follower_commit_map' = [follower_commit_map EXCEPT
-                    ![n] = init_follower_commit
-                ]
-            /\ leader_syncing' = [leader_syncing EXCEPT
-                    ![n] = conf_followers
-                ]
-            /\ is_leader' = [is_leader EXCEPT ![n] = TRUE]
-            /\ leader_ready_pos' = [leader_ready_pos EXCEPT ![n] = last_pos]
-
         old_synced_set ==
             getConfFollowers(n, local_config[n]) \ leader_syncing[n]
 
@@ -347,44 +379,34 @@ SyncConfig(n) ==
             /\ leader_syncing' = [leader_syncing EXCEPT
                     ![n] = conf_followers \ old_synced_set
                 ]
+
             /\ UNCHANGED is_leader
             /\ UNCHANGED leader_ready_pos
+            /\ UNCHANGED valid_log_pos
+
+            /\ onLeaderDeferCalls(n, conf)
 
         on_leader ==
             /\ IF epoch_changed
-                THEN on_leader_epoch_changed
+                THEN onLeaderEpochChanged(n, conf)
                 ELSE on_leader_epoch_same
-            /\ updateCommitPos(n, conf.isr)
-            /\ updateLeaderNeedAdd(n, conf)
-            /\ valid_log_pos' = [valid_log_pos EXCEPT ![n] = Len(log[n])]
-            /\ updateLeaderIsReady(n)
-            /\ updateLeaderRunners(n)
-
-        on_follower_epoch_changed ==
-            /\ valid_log_pos' = [valid_log_pos EXCEPT ![n] = commit_pos[n]]
-            /\ is_leader' = [is_leader EXCEPT ![n] = FALSE]
-            /\ updateLeaderIsReady(n)
 
         on_follower_epoch_same ==
+            /\ followerClearVars(n, conf)
+
             /\ UNCHANGED valid_log_pos
             /\ UNCHANGED is_leader
             /\ UNCHANGED leader_is_ready
+            /\ UNCHANGED leader_need_add
+            /\ UNCHANGED <<leader_runners, follower_synced>>
 
         on_follower ==
-            /\ leader_pos_map' = [leader_pos_map EXCEPT ![n] = nil]
-            /\ follower_commit_map' = [follower_commit_map EXCEPT ![n] = nil]
-            /\ leader_syncing' = [leader_syncing EXCEPT ![n] = {}]
-            /\ leader_ready_pos' = [leader_ready_pos EXCEPT ![n] = nil]
-            /\ leader_need_add' = [leader_need_add EXCEPT ![n] = {}]
-
             /\ UNCHANGED commit_pos
             /\ UNCHANGED god_log
-
             /\ IF epoch_changed
-                THEN on_follower_epoch_changed
+                THEN onFollowerEpochChanged(n, conf)
                 ELSE on_follower_epoch_same
 
-            /\ updateLeaderRunners(n)
     IN
     /\ local_config[n] # nil => local_config[n].revision < conf.revision
 
