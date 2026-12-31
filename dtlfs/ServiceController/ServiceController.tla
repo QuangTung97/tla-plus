@@ -474,4 +474,17 @@ StateMapInv ==
         state_map[k] # nil =>
             state_map[k].refcount >= 1
 
+-----------------
+
+IsPendingAndRefcount ==
+    \A k \in Key:
+        LET
+            pre_cond ==
+                /\ state_map[k] # nil
+                /\ state_map[k].status = "Pending"
+        IN
+        pre_cond =>
+            /\ state_map[k].refcount >= 2
+            /\ ~checkCanDeleteKey(state_map[k])
+
 ====
