@@ -467,4 +467,11 @@ NumCanDeleteInv ==
 WaitSemaInv ==
     waitSemaBeNil => wait_sema = nil
 
+-----------------
+
+StateMapInv ==
+    \A k \in Key:
+        state_map[k] # nil =>
+            state_map[k].refcount >= 1
+
 ====
